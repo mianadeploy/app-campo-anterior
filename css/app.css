@@ -438,3 +438,19 @@ body.espelho label:has(#inRestaurar),body.espelho label:has(#inImportar){display
 #fichaConf{margin:2px 0 4px}
 .btn.galeria{white-space:nowrap}
 #antesFechar .di-l input[type=time]{min-width:110px}
+/* ciclo 21a (v1.14.0) – Presença e Revisão do dia */
+.presenca h4,.revisao h4{margin:12px 0 2px;font-size:14px;color:var(--mut)}
+.di-pres.ant{border-left:4px solid #c62828;background:#fff4f2}.di-ant{margin-top:8px;padding:8px;border:2px solid #c62828;border-radius:8px}
+.di-ant>b{color:#c62828;display:block;margin-bottom:4px}.di-pres.pend b{color:#a15c00}.di-pres.conf{background:#eef6ee}
+.di-completar{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}.di-completar input{flex:1 1 140px;min-height:40px}
+.di-lanca{display:flex;flex-direction:column;gap:6px;margin-top:12px;padding:8px;border:1px solid var(--bd,#ccc);border-radius:8px}
+.di-lanca input[type=search]{min-height:44px;font-size:16px}
+.di-sugest{max-height:260px;overflow-y:auto;display:flex;flex-direction:column;gap:4px}
+.di-sug{display:flex;gap:6px;align-items:stretch}.di-sugbt{flex:1;text-align:left;display:flex;flex-direction:column;min-height:44px;padding:6px 10px}
+.di-sugbt small{color:var(--mut)}
+.rev-falta{border:2px solid #e0a000;border-radius:8px;padding:8px}.rev-falta #revNada{color:#2e7d32;font-weight:bold}
+.rev-l{align-items:flex-start}.rev-h{min-width:46px;font-weight:bold}.rev-l .di-txt{display:flex;flex-wrap:wrap;gap:6px;align-items:flex-start}
+.rev-lanc{background:#fff3cd;padding:1px 6px;border-radius:4px}.rev-corr{background:#e3f2fd;padding:1px 6px;border-radius:4px}
+.rev-l input[type=text]{flex:1 1 180px;min-height:36px}
+.rev-l .di-txt{flex:1;justify-content:flex-start;text-align:left}.rev-l .di-txt label{display:flex;gap:4px;align-items:center}
+.di-antin{margin-top:4px;padding:4px 6px;border-left:4px solid #c62828;background:#fff4f2;border-radius:4px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}.di-antin b{color:#c62828;font-size:13px}.di-eqsem{color:#a15c00 !important}
