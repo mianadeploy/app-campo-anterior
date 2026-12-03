@@ -454,3 +454,9 @@ body.espelho label:has(#inRestaurar),body.espelho label:has(#inImportar){display
 .rev-l input[type=text]{flex:1 1 180px;min-height:36px}
 .rev-l .di-txt{flex:1;justify-content:flex-start;text-align:left}.rev-l .di-txt label{display:flex;gap:4px;align-items:center}
 .di-antin{margin-top:4px;padding:4px 6px;border-left:4px solid #c62828;background:#fff4f2;border-radius:4px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}.di-antin b{color:#c62828;font-size:13px}.di-eqsem{color:#a15c00 !important}
+/* ciclo 21b – Atividade, Ocorrência e Grupos */
+.di-velha{color:#b45309;font-weight:bold}.di-l.velha{border-left:4px solid #d97706}.di-ativ.res,.di-ocor.res{opacity:.85}
+.at-tags{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}.at-tags .chip .mini{margin-left:4px;min-height:24px;padding:0 6px}
+.at-sobre{border:1px solid #d6d6d6;border-radius:8px;padding:6px 10px;margin:8px 0}.at-sobre legend{font-weight:bold;padding:0 4px}
+.at-ja{display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center}.rev-antes{background:#f7f7f2}.prep-and{display:block;color:#b45309}
+.chip.grupo{border-style:dashed}
