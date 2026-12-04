@@ -460,3 +460,13 @@ body.espelho label:has(#inRestaurar),body.espelho label:has(#inImportar){display
 .at-sobre{border:1px solid #d6d6d6;border-radius:8px;padding:6px 10px;margin:8px 0}.at-sobre legend{font-weight:bold;padding:0 4px}
 .at-ja{display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center}.rev-antes{background:#f7f7f2}.prep-and{display:block;color:#b45309}
 .chip.grupo{border-style:dashed}
+/* ciclo 22b (v1.16.0): confirmação da pessoa nova, linha em destaque, Esperados hoje, áreas externas, aviso de dados velhos, quem faz com várias pessoas */
+.di-confirma{margin:6px 0;padding:8px 10px;border-radius:8px;background:#e6f4ea;border:1px solid #2e7d32;color:#1b5e20;font-weight:600}
+.di-pres.novo{animation:presNova 3s ease-out 1;box-shadow:0 0 0 3px #2e7d32 inset}
+@keyframes presNova{from{background:#c8e6c9}to{background:transparent}}
+.di-pres.plan{border-left:4px solid #1565c0}.di-sel{margin-right:4px}.di-sel input{width:22px;height:22px}
+.di-aviso{margin:6px 0;padding:8px 10px;border-radius:8px;background:#fff4e5;border:1px solid #e65100;color:#8a3b00;font-weight:600}
+.campo-local{display:flex;flex-direction:column;gap:6px;width:100%}.ext-chips .chip{min-height:36px;padding:4px 10px;font-weight:500}
+.plan-form{flex-wrap:wrap}.plan-form>*{max-width:100%}.di-hoje{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px;border:1px dashed #1565c0;border-radius:8px}
+.at-quem{margin:6px 0}.fotos-dia figure figcaption{font-size:11px;max-width:140px;white-space:normal}
+.rev-texto textarea{width:100%;box-sizing:border-box}

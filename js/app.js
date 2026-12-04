@@ -4,7 +4,7 @@ import { makeZip, readZip } from './zip.js';
 import { qrSvg } from './qr.js';
 import { KB_COLS, KB_CSS, kbModelo, kbHtml, kbPos } from './kanban.js';
 
-export const APP_VERSION = '1.15.0';
+export const APP_VERSION = '1.16.0';
 const DITAR = 'use o microfone do teclado para ditar';
 const ACEITA_PACOTE = '.zip,.json,application/zip,application/x-zip-compressed,application/json,application/octet-stream';
 const ETAPAS = ['Conferido', 'Preparado', 'Desceu', 'Na doca', 'Embarcado'];
@@ -426,7 +426,7 @@ async function carregar() {
   S.byId = new Map(S.itens.map(i => [i.id, i]));
   S.estado = new Map((await DB.all('estado')).map(e => [e.id, e]));
   S.salasEd = await DB.all('salas');
-  for (const k of ['pendentes', 'ultimoFechamento', 'ultFech', 'ftSeq', 'novoSeq', 'conferente', 'vistoria', 'pendDesde', 'recentes', 'shareRecusado', 'lembDrive', 'apelidosPC', 'voltas']) S.meta[k] = await DB.get('meta', k);
+  for (const k of ['pendentes', 'ultimoFechamento', 'ultFech', 'ftSeq', 'novoSeq', 'conferente', 'vistoria', 'pendDesde', 'recentes', 'shareRecusado', 'lembDrive', 'apelidosPC', 'voltas', 'dadosNovos']) S.meta[k] = await DB.get('meta', k);
   await unificarPrep();   // v1.7.0: item da Preparação feito à mão que chegou no pacote de dados com o mesmo nome
   // nome da sala no Schedule (ex.: DOCA) ↔ sala da planta: "Onde está agora" pode guardar um ou outro
   S.alias = {}; S.aliasInv = {};
@@ -2656,9 +2656,13 @@ const diTs = (hhmm, base = Date.now()) => { const m = /^(\d{1,2}):(\d{2})/.exec(
 const diId = k => `${k}-${Date.now().toString(36)}${Math.floor(Math.random() * 46656).toString(36)}`;
 const diBr = iso => (/^\d{4}-\d{2}-\d{2}$/.test(iso || '') ? `${iso.slice(8)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}` : iso || '');
 const diDoDia = r => r.dia === isoDia();   // editar e apagar: só no dia do registro
+// vazio = ausente, '', 0, [] ou {} (campos novos do formato 4 num registro antigo não são alteração)
+const diVazio = v => (v == null || v === '' || v === 0 || (Array.isArray(v) && !v.length) || (typeof v === 'object' && !Array.isArray(v) && !Object.keys(v).length) ? null : v);
 async function setDiario(k, id, patch, campo, valor) {
   podeRegistrar();
   const ts = Date.now(), por = S.meta.conferente || '', ant = diReg()[id];
+  // ciclo 22b (item 23b): salvar sem mudar nada (✎ e "Salvar", inclusive em dia passado) não é alteração – nenhum evento, nenhuma correção no pacote
+  if (ant && Object.keys(patch).every(c => JSON.stringify(diVazio(ant[c])) === JSON.stringify(diVazio(patch[c])))) return ant;
   const r = { ...(ant || { id, k, dia: isoDia(), ts, por, ts_lanc: ts, fmt: FORMATO_DIARIO }), ...patch, ts_edit: ts };
   // ciclo 21a: hora do fato (editável, inclusive dia anterior) e hora do lançamento (automática; só no pacote). Dia já fechado neste aparelho:
   // a alteração vai no próximo pacote como correção daquele dia (o escritório não reabre o dia; refaz a minuta ao lado).
@@ -2701,6 +2705,9 @@ function cartaoDiario() {
     h('div', { class: 'dc-l' }, h('b', {}, '📓 Diário de hoje e Preparação do site'), h('span', { id: 'cardDiarioTxt' }, txt)), h('button', { type: 'button', class: 'primary', id: 'btnAbrirDiario' }, 'Abrir'));
 }
 function abrirDiario() { if (!S.seed) return; modal(telaDiario()); }
+// ciclo 22b (item 15): versão do pacote de dados AAAAMMDD-HHMM → "importe o pacote de dados de dd/mm" enquanto o aparelho tiver um mais velho
+const dadosVelhos = () => !!(S.meta.dadosNovos && S.seed && String(S.seed.versao || '') < S.meta.dadosNovos);
+const avisoDadosVelhos = id => (dadosVelhos() ? h('p', { class: 'di-aviso', id, role: 'alert' }, `⚠ O escritório tem dados oficiais mais novos: importe o pacote de dados de ${S.meta.dadosNovos.slice(6, 8)}/${S.meta.dadosNovos.slice(4, 6)} (Resumo → carregar pacote de dados).`) : null);
 function telaDiario() {
   // v1.10.2: redesenhar a tela do Diário mantém a rolagem (antes cada toque voltava para o alto da tela)
   const dia = isoDia(), re = () => { const st = ($('#modal .mbox') || {}).scrollTop || 0; modal(telaDiario()); const bx = $('#modal .mbox'); if (bx) bx.scrollTop = st; };
@@ -2752,25 +2759,31 @@ function telaDiario() {
           : h('button', { type: 'button', class: 'mini primary', 'data-resolver': r.id, onclick: async () => { await setDiario('pend', r.id, { resolvida: dia, res_ts: Date.now(), res_por: S.meta.conferente || '' }, 'pendência resolvida', r.desc); toast('Pendência resolvida'); re(); } }, '✔ Resolvida'),
         diDoDia(r) && !r.resolvida ? lixo(r, r.desc) : null)))),
     h('div', { class: 'di-form' }, pd, pr, h('label', {}, 'Prazo ', pz), h('button', { type: 'button', id: 'btnPendNova', onclick: addPend }, '+ Pendência')));
-  // 5. Próxima atividade
-  const prox = diLista('prox', r => (r.data || '') >= dia).sort((a, b) => (a.data || '').localeCompare(b.data || ''));
-  const xd = h('input', { type: 'date', id: 'proxData', min: dia }), xt = h('input', { type: 'text', id: 'proxTxt', placeholder: `atividade – ${DITAR}`, maxlength: 400 });
-  const addProx = async () => { const t = xt.value.trim(); if (!xd.value || !t) { toast('Informe a data e a atividade'); return; } await setDiario('prox', diId('prox'), { data: xd.value, txt: t }, 'próxima atividade', `${xd.value} ${t}`); re(); };
-  const s5 = sec('diProx', 'Próximas atividades',
-    h('div', { class: 'di-lista', id: 'diProxLista' }, prox.map(r => h('div', { class: 'di-l', 'data-proxid': r.id }, h('div', { class: 'di-txt' }, h('b', {}, diBr(r.data)), h('span', {}, r.txt)), diDoDia(r) ? lixo(r, r.txt) : null))),
-    h('div', { class: 'di-form' }, h('label', {}, 'Data ', xd), xt, h('button', { type: 'button', id: 'btnProxNova', onclick: addProx }, '+ Próxima')));
+  // 5. Planejar (ciclo 22b, item 5): o "+ Próxima" virou "📅 Planejar" – visita / atividade planejada (data, empresa, nome, o que vai fazer, sala,
+  // recorrência). As do dia aparecem em "Esperados hoje", na Presença; aqui ficam as dos próximos dias e as recorrentes.
+  const prox = planos().filter(r => planRec(r) ? r.ativo !== 0 : (r.data || '') >= dia).sort((a, b) => planRec(a) - planRec(b) || (a.data || '').localeCompare(b.data || ''));
+  const s5 = sec('diProx', '📅 Planejadas',
+    h('div', { class: 'di-lista', id: 'diProxLista' }, prox.map(r => h('div', { class: 'di-l', 'data-proxid': r.id }, h('div', { class: 'di-txt' }, h('b', {}, planRec(r) ? `🔁 toda ${semRot(r)}` : diBr(r.data)), h('span', {}, planRot(r))),
+      planRec(r) ? h('button', { type: 'button', class: 'mini', 'data-proxparar': r.id, title: 'Parar de repetir', onclick: async () => { if (!confirm(`Parar a recorrente "${r.txt}"?`)) return; await setDiario('prox', r.id, { ativo: 0 }, 'recorrente parada', r.txt); re(); } }, '✕')
+        : diDoDia(r) ? lixo(r, r.txt) : null))),
+    formPlanejar(dia, re));
   // 6. Presença (ciclo 21a) – tela única de pessoas: no site agora, fixos que não chegaram, saíram hoje; sem saída de dia anterior em destaque
   const s6 = secPresenca(dia, re);
-  // 7. Fotos destaque de hoje
+  // 7. Fotos do dia (ciclo 22b, item 16): todas as fotos do dia, também as tiradas dentro de atividades, ocorrências e anotações, em ordem de hora,
+  // com a origem ("Atividade 3 – elevador"); a mesma foto, sem cópia. Só na tela (o RDA não muda por isto). A estrela de destaque continua.
   const dest = diHoje('dest'), dth = h('span', { class: 'prep-th', id: 'diDestaques' });
   for (const d of dest) { const im = h('img', { alt: d.foto }); urlFoto(d.foto).then(u => { if (u) im.src = u; }); dth.append(h('figure', { 'data-foto': d.foto }, im, h('figcaption', {}, d.foto), btnEstrela(d.foto))); }
-  const s7 = sec('diDest', `Fotos destaque (${dest.length})`, dth, h('p', { class: 'sub' }, 'Para destacar uma foto já tirada (sala, item, preparação, plaqueta), toque na estrela ☆ ao lado dela. Ela pode ir ao relatório diário sem fotografar de novo.'));
+  const fdia = h('div', { class: 'prep-th fotos-dia', id: 'diFotosDia' }), nfd = h('span', { id: 'diFotosDiaN' }, '');
+  fotosDoDia(dia).then(L => { nfd.textContent = ` (${L.length})`; for (const { f, origem } of L) { const im = h('img', { alt: f.id }); urlFoto(f.id).then(u => { if (u) im.src = u; });
+    fdia.append(h('figure', { 'data-foto': f.id, 'data-fotoorigem': origem }, im, h('figcaption', {}, `${diHora(f.ts)} · ${origem}${f.com ? ' – ' + f.com : ''}`), f.diario ? null : btnEstrela(f.id))); } });
+  const s7 = sec('diDest', '📷 Fotos do dia', h('b', {}, 'Todas as fotos do dia', nfd), fdia, h('b', {}, `Fotos destaque (${dest.length})`), dth,
+    h('p', { class: 'sub' }, 'Para destacar uma foto já tirada (sala, item, preparação, plaqueta), toque na estrela ☆ ao lado dela. Ela pode ir ao relatório diário sem fotografar de novo.'));
   return h('div', { class: 'ficha diario', id: 'telaDiario', 'data-dia': dia }, h('h2', {}, `📓 Diário de hoje · ${diBr(dia)}`),
     h('p', { class: 'sub' }, 'Nada é obrigatório. Cada registro leva a hora e quem registrou, e vai no pacote do dia. Outro dia (lançar com hora passada ou corrigir): Revisão do dia.'),
-    h('div', { class: 'di-bts' }, h('button', { type: 'button', id: 'btnRevisao', onclick: () => abrirRevisao() }, '🗓 Revisão do dia')),
+    h('div', { class: 'di-bts' }, h('button', { type: 'button', id: 'btnRevisao', onclick: () => abrirRevisao() }, '🗓 Revisão do dia')), avisoDadosVelhos('avisoDadosVelhos'),
     s1, s2, s3, secAtividades(dia, re), secOcorrencias(dia, re), secPrep(re), s4, s5, s6, s7, h('div', { class: 'acts' }, h('button', { type: 'button', class: 'primary', id: 'btnDiarioFechar', onclick: fecharModal }, 'Fechar')));
 }
-// fato do dia: tipo + uma frase + até 2 fotos + hora; sala e equipamento são opcionais. Ciclo 21a: Anotação (texto livre, fotos opcionais) no lugar de
+// fato do dia: tipo + uma frase + fotos (ciclo 22b: sem limite; antes, até 2) + hora; sala e equipamento são opcionais. Ciclo 21a: Anotação (texto livre, fotos opcionais) no lugar de
 // Visita; Entrou / Saiu não se lança mais (é a Presença) – o registro antigo ainda abre para corrigir o texto, sem foto (dados pessoais).
 // opt.dia: lançar com hora passada em outro dia (Revisão do dia); opt.depois: para onde voltar ao salvar ou cancelar (padrão: o Diário).
 function formFato(tipo, r, pre = '', opt = {}) {
@@ -2785,18 +2798,18 @@ function formFato(tipo, r, pre = '', opt = {}) {
   const tag = h('input', { type: 'text', name: 'tag', id: 'fatoTag', list: 'dlTags', maxlength: 60, placeholder: 'equipamento (opcional)', autocomplete: 'off', value: r ? r.tag || '' : '' });
   const box = h('span', { class: 'prep-th', id: 'fatoFotos' }), cont = h('span', { id: 'fatoNFotos' }, '');
   const minhas = async () => (await DB.all('fotos')).filter(f => f.diario === id && !f.desc);
-  const desenha = async () => { const fs = await minhas(); box.innerHTML = ''; cont.textContent = ` ${fs.length} de 2`; if (inFoto) { inFoto.disabled = fs.length >= 2; lab.classList.toggle('off', fs.length >= 2); } if (labG) labG.classList.toggle('off', fs.length >= 2);
+  const desenha = async () => { const fs = await minhas(); box.innerHTML = ''; cont.textContent = ` ${fs.length} foto(s)`;   // ciclo 22b (item 17): sem limite
     for (const f of fs) { const im = h('img', { alt: f.id }); urlFoto(f.id).then(u => { if (u) im.src = u; }); box.append(h('figure', { 'data-foto': f.id }, im, btnApagar(f.id, desenha))); } };
   const inFoto = ent ? null : h('input', { type: 'file', accept: 'image/*', capture: 'environment', hidden: true, id: 'inFotoFato', onchange: async ev => {
-    const fl = [...ev.target.files]; ev.target.value = ''; const ja = (await minhas()).length;
-    for (const f1 of fl.slice(0, Math.max(0, 2 - ja))) await addFoto(f1, null, 'DIARIO', { diario: id });
-    if (fl.length > 2 - ja) toast('Cada fato leva até 2 fotos'); desenha(); } });
+    const fl = [...ev.target.files]; ev.target.value = '';
+    for (const f1 of fl) await addFoto(f1, null, 'DIARIO', { diario: id });
+    desenha(); } });
   const lab = ent ? null : h('label', { class: 'btn', id: 'btnFotoFato' }, c20('galeria') ? '📷 Câmera' : '📷 Foto', inFoto);
-  const labG = !ent && c20('galeria') ? btnGaleria('inFotoFatoGal', async (f1, gx) => { if ((await minhas()).length >= 2) { toast('Cada fato leva até 2 fotos'); return; } await addFoto(f1, null, 'DIARIO', { diario: id, ...gx }); desenha(); }) : null;
+  const labG = !ent && c20('galeria') ? btnGaleria('inFotoFatoGal', async (f1, gx) => { await addFoto(f1, null, 'DIARIO', { diario: id, ...gx }); desenha(); }) : null;
   const form = h('form', { class: 'ficha', id: 'formFato', 'data-fato': tipo, 'data-dia': dia, onsubmit: async ev => {
     ev.preventDefault();
     if (outroDia && !hora.value) { toast('Informe a hora do fato'); hora.focus(); return; }
-    const v = { tipo, dia, hora: diTsDia(hora.value, dia) || (r ? r.hora : Date.now()), txt: txt.value.trim(), oque: ent ? oque.value.trim() : '', quem: ent ? quem.value.trim() : '', sala: sala.value.trim(), tag: tag.value.trim(), interno: interno.checked ? 1 : 0 };
+    const v = { tipo, dia, hora: r && r.hora && hora.value === diHora(r.hora) ? r.hora : diTsDia(hora.value, dia) || (r ? r.hora : Date.now()), txt: txt.value.trim(), oque: ent ? oque.value.trim() : '', quem: ent ? quem.value.trim() : '', sala: sala.value.trim(), tag: tag.value.trim(), interno: interno.checked ? 1 : 0 };
     if (!v.txt && !v.oque && !(await minhas()).length) { toast('Escreva uma frase ou tire uma foto'); return; }
     await setDiario('fato', id, v, novo ? `fato: ${nm}` : `fato editado: ${nm}`, v.txt || v.oque); salvo = true; toast(`${nm} registrado às ${diHora(v.hora)}${outroDia ? ' de ' + diBr(dia) : ''}`); volta();
   } }, h('h2', {}, `${ic} ${nm}${outroDia ? ' · ' + diBr(dia) : ''}`),
@@ -2808,7 +2821,7 @@ function formFato(tipo, r, pre = '', opt = {}) {
       h('label', { class: 'chk full', id: 'fatoInternoL' }, interno, ' Interno – não vai ao RDA da MD')),
     h('datalist', { id: 'dlSalas' }, todasSalas().filter(s => s.tipo !== 'bloco' && s.tipo !== 'marca' && s.codigo && s.codigo !== '?').slice(0, 400).map(s => h('option', { value: s.codigo }, s.nome || ''))),
     h('datalist', { id: 'dlTags' }, ((S.seed && S.seed.equips) || []).map(e => h('option', { value: e.tag }, e.nome || ''))),
-    ent ? null : h('div', { class: 'fotos' }, h('b', {}, tipo === 'anotacao' ? 'Fotos (opcionais, até 2)' : 'Fotos (até 2)'), cont, box, lab, labG),
+    ent ? null : h('div', { class: 'fotos' }, h('b', {}, 'Fotos (opcionais)'), cont, box, lab, labG),
     h('div', { class: 'acts' }, h('button', { type: 'button', id: 'btnFatoCancelar', onclick: async () => {
       if (novo) for (const f of await minhas()) await apagarFoto(f.id);   // fato novo cancelado: as fotos tiradas para ele não ficam soltas
       salvo = true; volta(); } }, 'Cancelar'), h('button', { type: 'submit', class: 'primary', id: 'btnFatoSalvar' }, 'Salvar')));
@@ -2820,7 +2833,7 @@ function formFato(tipo, r, pre = '', opt = {}) {
 // pacote e só aparece aqui, como "lançada às hh:mm", na Revisão do dia). O diario.json passa ao formato 2; o escritório continua lendo os anteriores.
 // Presença = o registro "pres" (um por pessoa e dia), numa tela só. Não leva foto (regra de dados pessoais: nunca documento). O Cheguei / Saí do
 // conferente é a presença dele: o mesmo registro "ponto", mostrado na lista.
-const FORMATO_DIARIO = 3;   // ciclo 21b: formato 3 (Atividade, Ocorrência, Grupo, modelo de atividade recorrente); o escritório lê o 1, o 2 e o 3
+const FORMATO_DIARIO = 4;   // ciclo 21b: formato 3 (Atividade, Ocorrência, Grupo, modelo de atividade recorrente); o escritório lê o 1, o 2 e o 3
 const diTsDia = (hhmm, dia) => { const m = /^(\d{1,2}):(\d{2})/.exec(hhmm || ''); if (!m || !/^\d{4}-\d{2}-\d{2}$/.test(dia || '')) return 0; return new Date(+dia.slice(0, 4), +dia.slice(5, 7) - 1, +dia.slice(8, 10), +m[1], +m[2], 0, 0).getTime(); };
 const hFatoDe = r => r.k === 'pres' ? (diTsDia(r.ent, r.dia) || diTsDia(r.sai, r.dia)) : (r.k === 'fato' || r.k === 'ponto') ? +r.hora || 0 : r.k === 'ativ' ? +r.ini || 0 : r.k === 'ocor' ? +r.visto || 0 : 0;
 const diaFechado = d => { const u = S.meta.ultimoFechamento; return !!u && !!d && d < isoDia() && d <= isoLocal(u).slice(0, 10); };
@@ -2830,6 +2843,30 @@ const semNome = r => !!r && r.k === 'pres' && (!!r.nome_pend || !String(r.nome |
 const nomePres = r => (semNome(r) ? '(nome a completar)' : r.nome || '') + (r.equipe ? ` (equipe de ${+r.n || 1})` : '');
 const presAberta = r => !!r && r.k === 'pres' && !r.apagado && !r.nao_veio && !String(r.sai || '').trim();
 const fotoSemSala = f => !f.desc && !f.diario && !f.prep && !f.plaqueta && !f.item && !f.sala_id && !f.do_pc;
+// ciclo 22b (item 16): as fotos do dia com a origem de cada uma (a atividade leva o nº dela no dia, na ordem do início)
+async function fotosDoDia(dia) {
+  const fs = (await DB.all('fotos')).filter(f => !f.desc && f.ts && isoLocal(f.ts).slice(0, 10) === dia).sort((a, b) => a.ts - b.ts), D = diReg();
+  const ativs = diLista('ativ', a => a.sit !== 'na' && (a.dia === dia || a.dia_fim === dia || (a.dia < dia && (atAndamento(a) || (a.dia_fim || '') > dia)))).sort((a, b) => (a.ini || 0) - (b.ini || 0));
+  const nAt = id => ativs.findIndex(a => a.id === id) + 1, curto = t => { const x = String(t || '').trim(); return x.length > 40 ? x.slice(0, 40) + '…' : x; };
+  return fs.map(f => { const r = f.diario ? D[f.diario] : null;
+    const origem = r && r.k === 'ativ' ? `Atividade ${nAt(r.id) || ''} – ${curto(r.txt)}`.replace('Atividade  – ', 'Atividade – ') : r && r.k === 'ocor' ? `Ocorrência – ${curto(r.txt)}` : r && r.k === 'fato' ? `${(DI_FATO[r.tipo] || ['', 'Anotação'])[1]} – ${curto(r.txt)}`
+      : f.diario ? 'Diário' : f.prep ? 'Preparação do site' : f.plaqueta ? `Plaqueta ${f.tag || ''}`.trim() : f.reg || f.sala_id ? `Sala ${f.sala || ''}`.trim() : f.item ? `Volume ${(S.byId.get(f.item) || {}).tag || f.item}` : `Sala ${f.sala || ''}`.trim();
+    return { f, origem }; });
+}
+// ciclo 22b (item 22): local da atividade, da ocorrência e da visita planejada – sala do prédio OU área externa (as EXT.* do pacote de dados), com
+// um detalhe livre (ex.: "tanques de diesel"). A área externa guarda também o nome (sala_nome), para o PC escrever sem o pacote de dados.
+const areasExternas = () => todasSalas().filter(s => s.tipo === 'externa' && s.codigo && s.id !== 'EXT.AEREA');
+const rotSala = (cod, det, nome) => { if (!cod && !det) return ''; const s = cod && todasSalas().find(x => x.codigo === cod || x.id === cod);
+  const base = (s && s.tipo === 'externa') || String(cod || '').startsWith('EXT.') ? ((s && s.nome) || nome || cod) : cod ? `sala ${cod}` : ''; return [base, det].filter(Boolean).join(det && base ? ' – ' : ''); };
+function campoLocal(id, sala = '', det = '', ph = 'sala') {
+  const inp = h('input', { type: 'text', id, list: 'dlSalas', maxlength: 60, placeholder: `${ph} (ou toque numa área externa)`, autocomplete: 'off', value: sala });
+  const dt_ = h('input', { type: 'text', id: id + 'Det', maxlength: 120, placeholder: 'detalhe do local (opcional, ex.: tanques de diesel)', value: det });
+  const chips = h('div', { class: 'di-seg ext-chips', id: id + 'Ext' }, areasExternas().map(s => h('button', { type: 'button', class: 'chip sm' + (s.codigo === sala ? ' on' : ''), 'data-ext': s.codigo,
+    onclick: ev => { inp.value = s.codigo; chips.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c === ev.target)); } }, `🌳 ${s.nome || s.codigo}`)));
+  inp.addEventListener('input', () => chips.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c.dataset.ext === inp.value.trim())));
+  const valor = () => { const v = inp.value.trim(), s = v && todasSalas().find(x => x.codigo === v || x.id === v); return { sala: v, sala_det: dt_.value.trim(), sala_nome: s && s.tipo === 'externa' ? s.nome || '' : '' }; };
+  return { el: h('div', { class: 'campo-local' }, inp, chips, dt_), inp, valor };
+}
 const busNorm = t => String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 const presDoDia = dia => diLista('pres', r => r.dia === dia && !r.nao_veio);
 const ultPresenca = () => { const u = {}; for (const r of Object.values(diReg())) if (r && r.k === 'pres' && r.pessoa && !r.apagado) u[r.pessoa] = Math.max(u[r.pessoa] || 0, r.h_fato || diTsDia(r.ent, r.dia) || r.ts || 0); return u; };
@@ -2837,9 +2874,21 @@ const ultPresenca = () => { const u = {}; for (const r of Object.values(diReg())
 async function lancarPres(p, dia, hhmm) {
   const id = `pres-${dia}-${p.id}`, at = diReg()[id];
   if (at && !at.apagado) { toast(`${p.nome} já está na presença de ${diBr(dia)}`); return at; }
-  return setDiario('pres', id, { pessoa: p.id, nome: p.nome, empresa: p.empresa || '', funcao: p.funcao || '', equipe: p.equipe ? 1 : 0, n: p.equipe ? (+p.n || 1) : 1, apagado: 0, nao_veio: 0, dia, ent: hhmm || '', ...(at ? { sai: '' } : {}) }, 'entrada', p.nome);
+  const r = await setDiario('pres', id, { pessoa: p.id, nome: p.nome, empresa: p.empresa || '', funcao: p.funcao || '', equipe: p.equipe ? 1 : 0, n: p.equipe ? (+p.n || 1) : 1, apagado: 0, nao_veio: 0, dia, ent: hhmm || '', ...(at ? { sai: '' } : {}) }, 'entrada', p.nome);
+  presNova(r); return r;
 }
-// "nome a completar": ao completar, a pessoa entra no cadastro (não fixa) – ou é ligada a quem já está nele com o mesmo nome e empresa
+// ciclo 22b (item 1): a presença que acabou de entrar – confirmação visível no alto da Presença e a linha em destaque (uma vez, no próximo desenho)
+function presNova(r) { if (r) S._presNova = { id: r.id, txt: `✔ ${nomePres(r)}${r.empresa ? ' · ' + r.empresa : ''} · no site desde ${r.ent || '—'}` }; if (r) toast(S._presNova.txt); }
+// ciclo 22b (item 2): a mesma pessoa duas vezes no mesmo dia – junta numa presença só (entrada mais cedo, saída mais tarde); a outra fica marcada
+// "juntado_em" (o histórico guarda tudo). Devolve a presença que ficou.
+async function juntarPres(fica, sai) {
+  const a = diReg()[fica.id], b = diReg()[sai.id]; if (!a || !b || a.id === b.id) return a;
+  const ent = [a.ent, b.ent].filter(Boolean).sort()[0] || '', sa = [a.sai, b.sai].filter(Boolean).sort().pop() || '';
+  const abertas = !String(a.sai || '').trim() || !String(b.sai || '').trim();
+  await setDiario('pres', a.id, { ent, sai: abertas ? '' : sa, ...(b.plano && !a.plano ? { plano: b.plano } : {}) }, 'presença juntada', `${nomePres(a)} (${b.id})`);
+  await setDiario('pres', b.id, { apagado: 1, juntado_em: a.id }, 'juntada em outra presença do dia', a.id);
+  return diReg()[a.id];
+}
 // equipe sem nomes: cada nome informado vira uma presença (com a mesma entrada, saída, empresa e função) e entra no cadastro como não fixo;
 // a equipe fica com quem sobrou (n menos os nomes) ou, sem sobra, sai da lista do dia (substituída – o histórico fica)
 async function nomearEquipe(r, texto) {
@@ -2854,17 +2903,137 @@ async function nomearEquipe(r, texto) {
   await setDiario('pres', r.id, resto > 0 ? { n: resto } : { apagado: 1, substituida: 1 }, resto > 0 ? 'equipe: nomes informados' : 'equipe substituída pelos nomes', nomes.join(', '));
   toast(`${nomes.length} nome(s) informado(s)${resto > 0 ? ` – a equipe fica com ${resto}` : ''}`); return nomes.length;
 }
+// "nome a completar": ao completar, a pessoa entra no cadastro (não fixa) – ou é ligada a quem já está nele com o mesmo nome e empresa.
+// Ciclo 22b: se essa pessoa JÁ tem presença no dia, o app avisa e junta as duas (o defeito de 30/11 deixava duas linhas da mesma pessoa).
 async function completarNome(r, nome) {
   const v = String(nome || '').trim(); if (!v) { toast('Escreva o nome'); return false; }
   const ja = diLista('pessoa', x => !x.inativa && prepNorm(x.nome) === prepNorm(v) && prepNorm(x.empresa) === prepNorm(r.empresa))[0];
   const p = ja || await setDiario('pessoa', diId('pessoa'), { nome: v, empresa: r.empresa || '', funcao: r.funcao || '', equipe: r.equipe ? 1 : 0, n: +r.n || 1, fixa: 0 }, 'pessoa nova', v);
-  await setDiario('pres', r.id, { nome: v, pessoa: p.id, nome_pend: 0 }, 'nome completado', v); toast(`Nome completado: ${v}`); return true;
+  const outra = diLista('pres', x => x.dia === r.dia && x.id !== r.id && x.pessoa === p.id && !x.nao_veio)[0];
+  await setDiario('pres', r.id, { nome: v, pessoa: p.id, nome_pend: 0 }, 'nome completado', v);
+  if (outra) { await juntarPres(outra, diReg()[r.id]); const m = `${v} já estava na presença de ${diBr(r.dia)}: as duas linhas foram juntadas numa só`; toast(m); return m; }
+  toast(`Nome completado: ${v}`); return true;
+}
+// ciclo 22b: pessoa do cadastro – equipe da casa (não pergunta motivo nem "o que foi feito"); conferente = a pessoa "conf" na lista de quem faz
+const pesDe = id => (id && diReg()[id] && diReg()[id].k === 'pessoa' ? diReg()[id] : null);
+const ehCasa = pid => !!(pesDe(pid) || {}).casa;
+// cadastro editável (item 21): nome, empresa, função, fixa, da casa. Não muda os dias já registrados (isso é o corrigir_fato no PC).
+function formPessoa(p, depois) {
+  const volta = depois || (() => modal(telaDiario()));
+  const nm = h('input', { type: 'text', id: 'cadNome', maxlength: 80, value: p.nome || '' }), em = h('input', { type: 'text', id: 'cadEmpresa', maxlength: 80, value: p.empresa || '' });
+  const fu = h('input', { type: 'text', id: 'cadFuncao', maxlength: 80, value: p.funcao || '' }), fx = h('input', { type: 'checkbox', id: 'cadFixa', checked: !!p.fixa }), cs = h('input', { type: 'checkbox', id: 'cadCasa', checked: !!p.casa });
+  modal(h('div', { class: 'ficha', id: 'formPessoa', 'data-pessoa': p.id }, h('h2', {}, '✎ Cadastro de pessoa'),
+    h('p', { class: 'sub' }, 'Corrige o cadastro (ex.: nome ditado errado). Os dias já registrados não mudam: para corrigir um dia, use a Revisão do dia ou o escritório.'),
+    h('div', { class: 'grid' }, h('label', {}, 'Nome ', nm), h('label', {}, 'Empresa ', em), h('label', {}, 'Função ', fu)),
+    h('label', { class: 'chk full' }, fx, ' fixa (todos os dias com Cheguei)'), h('label', { class: 'chk full' }, cs, ' equipe da casa (não pergunta "o que foi feito")'),
+    h('div', { class: 'acts' }, h('button', { type: 'button', id: 'btnCadVoltar', onclick: volta }, 'Voltar'),
+      h('button', { type: 'button', class: 'primary', id: 'btnCadSalvar', onclick: async () => {
+        const v = nm.value.trim(), e = em.value.trim(); if (!v) { toast('Escreva o nome'); nm.focus(); return; } if (!e && !p.equipe) { toast('Escreva a empresa'); em.focus(); return; }
+        if (diLista('pessoa', x => x.id !== p.id && !x.inativa && prepNorm(x.nome) === prepNorm(v) && prepNorm(x.empresa) === prepNorm(e)).length) { toast('Já há outra pessoa com esse nome e empresa no cadastro'); return; }
+        await setDiario('pessoa', p.id, { nome: v, empresa: e, funcao: fu.value.trim(), fixa: fx.checked ? 1 : 0, casa: cs.checked ? 1 : 0 }, 'cadastro editado', v); toast('Cadastro alterado'); volta(); } }, 'Salvar'))));
+}
+// ---------- ciclo 22b (itens 5 a 9): visita / atividade planejada = o registro "prox" (formato 4: empresa, nome, sala, tipo, recorrência "sem").
+// Um dia de uma planejada: o registro "planx" (planx-<id>-<dia>): chegou (presença + atividade em andamento) / não veio (remarcada para …).
+const planos = () => diLista('prox', p => !p.migrado_para);
+const planRec = p => !!(p && (p.sem || []).length);
+const planDoDia = dia => planos().filter(p => p.ativo !== 0 && (planRec(p) ? p.sem.includes(semanaDe(dia)) && (p.data || '') <= dia : p.data === dia));
+const planX = (p, dia) => { const x = diReg()[`planx-${p.id}-${dia}`]; return x && !x.apagado ? x : null; };
+const planRot = p => [p.empresa || '(empresa a completar)', p.nome, p.txt].filter(Boolean).join(' · ') + (p.sala ? ` · ${rotSala(p.sala, p.sala_det, p.sala_nome)}` : '');
+const semRot = p => (p.sem || []).map(k => SEMANA[k]).join(', ');
+async function chegouPlano(pl, dia, hhmm, nomeIn) {
+  const nome = String(nomeIn || pl.nome || '').trim();
+  if (!nome) { toast('Escreva o nome de quem chegou'); return null; }
+  const emp = pl.empresa || '';
+  const p = pesDe(pl.pessoa) || diLista('pessoa', x => !x.inativa && prepNorm(x.nome) === prepNorm(nome) && prepNorm(x.empresa) === prepNorm(emp))[0]
+    || await setDiario('pessoa', diId('pessoa'), { nome, empresa: emp, funcao: '', equipe: 0, n: 1, fixa: 0 }, 'pessoa nova', nome);
+  const pr = await lancarPres(p, dia, hhmm); if (pr && !pr.plano) await setDiario('pres', pr.id, { plano: pl.id }, 'visita planejada', pl.txt || '');
+  let aid = '';
+  if (!planRec(pl)) {   // a atividade abre "em andamento" com a pessoa e a frase do plano – ao concluir, o fiscal confirma ou reescreve o que foi feito de fato
+    aid = `ativ-plan-${pl.id}-${dia}`;
+    await setDiario('ativ', aid, { tipo: pl.tipo || 'outro', txt: pl.txt || '', txt_plano: pl.txt || '', plano: pl.id, tags: [], grupo: null, sala: pl.sala || '', sala_det: pl.sala_det || '', sala_nome: pl.sala_nome || '',
+      quem_pessoa: p.id, quem_pessoas: [p.id], quem_nomes: [p.nome], quem: p.nome, ini: diTsDia(hhmm, dia) || Date.now(), sit: 'andamento', apagado: 0, dia, interno: 0 }, 'atividade aberta (visita planejada)', pl.txt || '');
+  }
+  await setDiario('planx', `planx-${pl.id}-${dia}`, { plano: pl.id, dia, sit: 'chegou', pres: pr ? pr.id : '', ativ: aid, apagado: 0 }, 'chegou (planejada)', nome);
+  if (pr) presNova(diReg()[pr.id]);
+  return pr;
+}
+async function naoVeioPlano(pl, dia) { await setDiario('planx', `planx-${pl.id}-${dia}`, { plano: pl.id, dia, sit: 'nao_veio', apagado: 0 }, 'não veio (planejada)', pl.txt || ''); }
+async function remarcarPlano(pl, dia, nova) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(nova || '') || nova <= dia) { toast('Escolha a nova data (depois de hoje)'); return null; }
+  const { id: _i, hist: _h, ts: _t, ts_edit: _e, ts_lanc: _l, h_fato: _f, por: _p, sem: _s, ativo: _a, dia: _d, ...resto } = pl;
+  const n = await setDiario('prox', diId('prox'), { ...resto, data: nova, remarcada_de: pl.id, apagado: 0 }, 'visita remarcada', `${nova} ${pl.txt || ''}`);
+  await setDiario('planx', `planx-${pl.id}-${dia}`, { plano: pl.id, dia, sit: 'nao_veio', remarcada_para: nova, remarcada_id: n.id, apagado: 0 }, 'remarcada', nova);
+  toast(`Remarcada para ${diBr(nova)}`); return n;
+}
+// recorrente: na saída, só executado / não executado (vira a atividade do dia, concluída ou não feita, com a frase do plano)
+async function execPlano(pl, pres, dia, sit) {
+  const aid = `ativ-plan-${pl.id}-${dia}`, ini = diTsDia(pres.ent, dia) || Date.now(), fim = diTsDia(pres.sai, dia) || ini;
+  await setDiario('ativ', aid, { tipo: pl.tipo || 'outro', txt: pl.txt || '', txt_plano: pl.txt || '', plano: pl.id, rec_plano: 1, tags: [], grupo: null, sala: pl.sala || '', sala_det: pl.sala_det || '', sala_nome: pl.sala_nome || '',
+    quem_pessoa: pres.pessoa || '', quem_pessoas: pres.pessoa ? [pres.pessoa] : [], quem_nomes: [pres.nome || ''], quem: pres.nome || '', ini, fim: Math.max(fim, ini), dia, dia_fim: dia, sit, apagado: 0, interno: 0 }, `recorrente: ${sit === 'concluida' ? 'executado' : 'não executado'}`, pl.txt || '');
+  await setDiario('planx', `planx-${pl.id}-${dia}`, { ativ: aid, exec: sit }, 'executado', sit);
+}
+// ---------- ciclo 22b (item 10): "o que foi feito?" na saída de visitante (equipe da casa não pergunta)
+const ativsDe = (r, dia) => diLista('ativ', a => a.sit !== 'na' && !a.prep && r.pessoa && [...(a.quem_pessoas || []), a.quem_pessoa].includes(r.pessoa) && (a.dia === dia || a.dia_fim === dia || atAndamento(a)));
+const planDaPres = r => (r && r.plano ? diReg()[r.plano] || null : null);
+function precisaOque(r, dia) {
+  if (!r || r.apagado || r.so_visita || r.equipe || (r.pessoa && ehCasa(r.pessoa))) return false;
+  const pl = planDaPres(r); if (planRec(pl)) return !(planX(pl, dia) || {}).ativ;
+  const L = ativsDe(r, dia); return !L.length || L.some(atAndamento);
+}
+async function sairam(rs, hhmm, dia, re) {
+  for (const r of rs) await setDiario('pres', r.id, { sai: hhmm }, 'sai', hhmm);
+  const L = rs.map(r => diReg()[r.id]).filter(r => precisaOque(r, dia));
+  if (L.length) telaOqueFeito(L.map(r => r.id), dia, re); else re();
+}
+function telaOqueFeito(ids, dia, re) {
+  const volta = () => telaOqueFeito(ids, dia, re);
+  const linha = id => { const r = diReg()[id]; if (!r) return null; const pl = planDaPres(r), rec = planRec(pl), x = pl ? planX(pl, dia) : null, L = ativsDe(r, dia);
+    const pronto = r.so_visita || (rec ? !!(x && x.ativ) : L.length && !L.some(atAndamento));
+    return h('div', { class: 'di-l' + (pronto ? ' res' : ''), 'data-oq': id }, h('div', { class: 'di-txt' }, h('b', {}, nomePres(r)), h('small', {}, [r.empresa, r.ent && r.sai ? `${r.ent}–${r.sai}` : '', rec ? `🔁 ${pl.txt || ''}` : ''].filter(Boolean).join(' · ')),
+        L.map(a => h('small', {}, `🛠 ${atRot(a)} – ${atSit(a)}`)), r.so_visita ? h('small', { class: 'di-virou' }, 'só visita') : null, rec && x && x.exec ? h('small', { class: 'di-virou' }, x.exec === 'concluida' ? '✔ executado' : 'não executado') : null),
+      h('div', { class: 'di-ac' },
+        rec ? [h('button', { type: 'button', class: 'mini primary', 'data-oqexec': id, onclick: async () => { await execPlano(pl, diReg()[id], dia, 'concluida'); volta(); } }, '✔ executado'),
+          h('button', { type: 'button', class: 'mini', 'data-oqnexec': id, onclick: async () => { await execPlano(pl, diReg()[id], dia, 'nao_feita'); volta(); } }, 'não executado')]
+          : [...L.filter(atAndamento).map(a => h('button', { type: 'button', class: 'mini primary', 'data-oqconcluir': a.id, onclick: () => formConcluir(a, { dia, fim: r.sai || '', depois: volta }) }, `✔ Concluir`)),
+            h('button', { type: 'button', class: 'mini', 'data-oqfez': id, onclick: () => formAtividade(null, { dia, pre: { quem_pessoas: [r.pessoa].filter(Boolean), quem_nomes: [r.nome], ...(r.pessoa ? {} : { quem: r.nome }) }, depois: volta }) }, '🛠 Registrar o que fez'),
+            !L.length && !r.so_visita ? h('button', { type: 'button', class: 'mini', 'data-oqvisita': id, onclick: async () => { await setDiario('pres', id, { so_visita: 1 }, 'só visita', r.nome || ''); volta(); } }, 'só visita') : null]));
+  };
+  modal(h('div', { class: 'ficha', id: 'oqFeito', 'data-dia': dia }, h('h2', {}, '🛠 O que foi feito?'),
+    h('p', { class: 'sub' }, 'Registre o que a pessoa fez (uma ou mais atividades) ou marque "só visita". Escreva o que você viu, não o que se pretendia.'),
+    h('div', { class: 'di-lista' }, ids.map(linha)),
+    h('div', { class: 'acts' }, h('button', { type: 'button', class: 'primary', id: 'btnOqFechar', onclick: () => re() }, 'Fechar'))));
+}
+// ---------- Planejar (item 5): data, empresa (obrigatória), nome (opcional), o que vai fazer, sala (opcional), recorrência (opcional)
+function formPlanejar(dia, re, pre = {}) {
+  const hj = isoDia(), ehHoje = d => d === hj;
+  const xd = h('input', { type: 'date', id: 'proxData', min: hj, value: pre.data || '' }), xe = h('input', { type: 'text', id: 'proxEmpresa', maxlength: 80, placeholder: 'empresa (obrigatória)', list: 'dlEmpresas', autocomplete: 'off', value: pre.empresa || '' });
+  const xn = h('input', { type: 'text', id: 'proxNome', maxlength: 80, placeholder: 'nome (opcional)', autocomplete: 'off', value: pre.nome || '' });
+  const xt = h('input', { type: 'text', id: 'proxTxt', placeholder: `o que vai fazer – ${DITAR}`, maxlength: 400, value: pre.txt || '' });
+  const xs = campoLocal('proxSala', pre.sala || '', pre.sala_det || ''), tipo = h('select', { id: 'proxTipo' }, AT_TIPOS.map(([v, t]) => h('option', { value: v, selected: v === (pre.tipo || 'outro') }, t)));
+  const sem = new Set(), semBox = h('div', { class: 'di-seg', id: 'proxSem' }, SEMANA.map((d, k) => h('button', { type: 'button', class: 'chip', 'data-proxsem': k, 'aria-pressed': 'false',
+    onclick: ev => { if (sem.has(k)) sem.delete(k); else sem.add(k); ev.target.classList.toggle('on', sem.has(k)); ev.target.setAttribute('aria-pressed', String(sem.has(k))); } }, d)));
+  const hoje = h('div', { class: 'di-hoje', id: 'proxHoje', hidden: true }, h('b', {}, 'É para hoje: já aconteceu?'),
+    h('button', { type: 'button', class: 'mini primary', id: 'btnProxJaAconteceu', onclick: () => formAtividade(null, { dia: hj, pre: { txt: xt.value.trim(), sala: xs.valor().sala, sala_det: xs.valor().sala_det, sala_nome: xs.valor().sala_nome, tipo: tipo.value, quem: [xn.value.trim(), xe.value.trim()].filter(Boolean).join(' · ') }, depois: re }) }, '🛠 Já aconteceu – registrar como atividade'),
+    h('button', { type: 'button', class: 'mini', id: 'btnProxHojeMesmo', onclick: () => salvar(true) }, '📅 Ainda não – esperado hoje'));
+  const salvar = async forcaHoje => {
+    const t = xt.value.trim(), e = xe.value.trim();
+    if (!xd.value || !t) { toast('Informe a data e o que vai fazer'); return; } if (!e) { toast('Informe a empresa'); xe.focus(); return; }
+    if (ehHoje(xd.value) && !forcaHoje && !sem.size) { hoje.hidden = false; hoje.scrollIntoView({ block: 'nearest' }); return; }
+    const l = xs.valor(), p = diLista('pessoa', x => !x.inativa && xn.value.trim() && prepNorm(x.nome) === prepNorm(xn.value) && prepNorm(x.empresa) === prepNorm(e))[0];
+    await setDiario('prox', diId('prox'), { data: xd.value, txt: t, empresa: e, nome: xn.value.trim(), pessoa: p ? p.id : '', tipo: tipo.value, ...l, ...(sem.size ? { sem: [...sem].sort(), ativo: 1 } : {}), plano: 1 }, 'visita planejada', `${xd.value} ${t}`);
+    toast(sem.size ? `Planejada: toda ${[...sem].sort().map(k => SEMANA[k]).join(', ')}` : `Planejada para ${diBr(xd.value)}`); re();
+  };
+  return h('div', { class: 'di-form plan-form', id: 'proxForm' }, h('label', {}, 'Data ', xd), xe, xn, xt, xs.el, h('label', {}, 'Tipo ', tipo),
+    h('div', {}, h('small', {}, 'Recorrência (opcional): dias da semana'), semBox), hoje,
+    h('datalist', { id: 'dlEmpresas' }, [...new Set(diLista('pessoa', x => !x.inativa).map(x => x.empresa).filter(Boolean))].sort().map(v => h('option', { value: v }))),
+    h('button', { type: 'button', class: 'primary', id: 'btnProxNova', onclick: () => salvar(false) }, '📅 Planejar'));
 }
 function secPresenca(dia, re) {
   const hj = isoDia(), ehHoje = dia === hj, cad = diLista('pessoa', r => !r.inativa && String(r.nome || '').trim()), ult = ultPresenca();
   const doDia = presDoDia(dia), regDe = pid => diReg()[`pres-${dia}-${pid}`];
-  const agora = doDia.filter(r => !String(r.sai || '').trim()), sairam = doDia.filter(r => String(r.sai || '').trim()), ant = diLista('pres', r => r.dia < dia && presAberta(r));
+  const agora = doDia.filter(r => !String(r.sai || '').trim()), sairamL = doDia.filter(r => String(r.sai || '').trim()), ant = diLista('pres', r => r.dia < dia && presAberta(r));
   const pts = diLista('ponto', r => r.dia === dia), lastP = pts[pts.length - 1];
+  const nova = S._presNova; S._presNova = null;   // a confirmação aparece uma vez, no desenho logo depois de lançar
   const campo = (r, c, tipo, rot) => h('label', {}, rot + ' ', h('input', { type: tipo, value: r[c] || '', min: tipo === 'number' ? 1 : null, 'data-pres': `${c}:${r.id}`,
     onchange: async ev => { await setDiario('pres', r.id, { [c]: tipo === 'number' ? Math.max(1, +ev.target.value || 1) : ev.target.value }, c, ev.target.value); if (c === 'sai' || r.dia !== dia) re(); } }));
   const completar = r => { const i = h('input', { type: 'text', maxlength: 80, placeholder: 'nome', 'data-prescompletar': r.id });
@@ -2878,22 +3047,42 @@ function secPresenca(dia, re) {
   const antSolta = ant.filter(a => !a.pessoa || !comLinha.has(a.pessoa));
   const avisoAnt = pid => ant.filter(a => a.pessoa && a.pessoa === pid).map(a => h('div', { class: 'di-antin', 'data-presantin': a.id },
     h('b', {}, `⚠ sem saída desde ${diBr(a.dia).slice(0, 5)}${a.ent ? ' (entrada ' + a.ent + ')' : ''}`), campo(a, 'sai', 'time', 'saída')));
-  const linha = (r, modo) => h('div', { class: 'di-l di-pres' + (semNome(r) || r.equipe ? ' pend' : '') + (modo === 'ant' ? ' ant' : ''), 'data-presid': r.id, 'data-presmodo': modo },
-    h('div', { class: 'di-txt' }, h('b', {}, nomePres(r)), h('small', {}, [r.empresa, r.funcao, modo === 'ant' ? `sem saída desde ${diBr(r.dia).slice(0, 5)}` : '', r.motivo].filter(Boolean).join(' · ') || '—'),
+  const extra = r => { const pl = planDaPres(r), x = pl ? planX(pl, dia) : null, L = ativsDe(r, dia);
+    return [pl ? `${planRec(pl) ? '🔁' : '📅'} ${pl.txt || ''}` : '', planRec(pl) && x && x.exec ? (x.exec === 'concluida' ? '✔ executado' : 'não executado') : '', L.length ? `🛠 ${L.length} atividade(s)` : '', r.so_visita ? 'só visita' : '', r.pessoa && ehCasa(r.pessoa) ? '🏠 da casa' : ''].filter(Boolean).join(' · '); };
+  const sel = new Set();
+  const linha = (r, modo) => h('div', { class: 'di-l di-pres' + (semNome(r) || r.equipe ? ' pend' : '') + (modo === 'ant' ? ' ant' : '') + (nova && nova.id === r.id ? ' novo' : ''), 'data-presid': r.id, 'data-presmodo': modo },
+    h('div', { class: 'di-txt' }, modo === 'agora' && ehHoje ? h('label', { class: 'chk di-sel' }, h('input', { type: 'checkbox', 'data-pressel': r.id, onchange: ev => { if (ev.target.checked) sel.add(r.id); else sel.delete(r.id); } }), ' ') : null,
+      h('b', {}, nomePres(r)), h('small', {}, [r.empresa, r.funcao, modo === 'ant' ? `sem saída desde ${diBr(r.dia).slice(0, 5)}` : '', r.motivo].filter(Boolean).join(' · ') || '—'),
+      extra(r) ? h('small', { class: 'di-virou', 'data-presextra': r.id }, extra(r)) : null,
       semNome(r) ? completar(r) : null, r.equipe ? h('small', { class: 'di-eqsem', 'data-eqsem': r.id }, 'equipe sem nomes – informe os nomes na Revisão do dia') : null,
       modo !== 'ant' && r.pessoa ? avisoAnt(r.pessoa) : null),
     h('div', { class: 'di-ac' }, r.equipe ? campo(r, 'n', 'number', 'pessoas') : null, campo(r, 'ent', 'time', 'entrada'), campo(r, 'sai', 'time', 'saída'),
-      modo === 'agora' && ehHoje ? h('button', { type: 'button', class: 'mini primary', 'data-saiu': r.id, onclick: async () => { const v = diHora(Date.now()); await setDiario('pres', r.id, { sai: v }, 'sai', v); re(); } }, '⬅ Saiu agora') : null,
+      modo === 'agora' && ehHoje ? h('button', { type: 'button', class: 'mini primary', 'data-saiu': r.id, onclick: () => sairam([r], diHora(Date.now()), dia, re) }, '⬅ Saiu agora') : null,
+      modo !== 'ant' ? h('button', { type: 'button', class: 'mini', 'data-presfez': r.id, title: 'Registrar o que esta pessoa fez (abre uma Atividade com ela)',
+        onclick: () => formAtividade(null, { dia, pre: { quem_pessoas: [r.pessoa].filter(Boolean), quem_nomes: [r.nome], ...(r.pessoa ? {} : { quem: r.nome }) }, depois: re }) }, '🛠 o que fez') : null,
       tirar(r)));
   const conf = S.meta.conferente || 'Conferente';
   const linhaConf = () => h('div', { class: 'di-l di-pres conf', id: 'presConferente', 'data-conf': lastP.tipo },
     h('div', { class: 'di-txt' }, h('b', {}, `${conf} (conferente)`), h('small', {}, pts.map(p => `${p.tipo === 'cheguei' ? 'chegou' : 'saiu'} ${diHora(p.hora)}`).join(' · ') + ' – pelo Cheguei / Saí')));
   const faltam = cad.filter(p => p.fixa && !regDe(p.id)), naoVieram = cad.filter(p => p.fixa && regDe(p.id) && regDe(p.id).apagado);
-  const hEnt = h('input', { type: 'time', id: 'presHora', value: ehHoje ? diHora(Date.now()) : '' });
-  const chegou = async p => { if (!ehHoje && !hEnt.value) { toast('Informe a hora de entrada'); hEnt.focus(); return; } await lancarPres(p, dia, hEnt.value); re(); };
+  const hEnt = h('input', { type: 'time', id: 'presHora', value: ehHoje ? diHora(Date.now()) : '', oninput: () => { hEnt.dataset.mexeu = '1'; } });
+  // ciclo 22b (item 1): hoje, sem mexer no campo, a entrada é a hora do toque (antes: a hora em que a tela foi aberta)
+  const hora = () => (ehHoje && !hEnt.dataset.mexeu ? diHora(Date.now()) : hEnt.value);
+  const chegou = async p => { if (!ehHoje && !hEnt.value) { toast('Informe a hora de entrada'); hEnt.focus(); return; } await lancarPres(p, dia, hora()); re(); };
   const faltaL = faltam.map(p => h('div', { class: 'di-l di-pres falta', 'data-presfalta': p.id }, h('div', { class: 'di-txt' }, h('b', {}, p.nome), h('small', {}, [p.empresa, p.funcao, 'fixo'].filter(Boolean).join(' · ')), avisoAnt(p.id)),
     h('div', { class: 'di-ac' }, h('button', { type: 'button', class: 'mini primary', 'data-chegou': p.id, onclick: () => chegou(p) }, '✔ Chegou'),
       h('button', { type: 'button', class: 'mini', 'data-naoveio': p.id, onclick: async () => { await setDiario('pres', `pres-${dia}-${p.id}`, { pessoa: p.id, nome: p.nome, empresa: p.empresa || '', funcao: p.funcao || '', equipe: p.equipe ? 1 : 0, n: 1, apagado: 1, nao_veio: 1, dia }, 'não veio', p.nome); re(); } }, 'não veio'))));
+  // ciclo 22b (item 6): "Esperados hoje" – fixos que não chegaram + visitas planejadas para o dia + recorrentes do dia; um "Chegou" para todos
+  const esper = planDoDia(dia).filter(p => !planX(p, dia)), naoVeioP = planDoDia(dia).filter(p => (planX(p, dia) || {}).sit === 'nao_veio');
+  const planL = esper.map(p => { const nm = p.nome ? null : h('input', { type: 'text', maxlength: 80, placeholder: 'nome de quem chegou', 'data-plannome': p.id });
+    return h('div', { class: 'di-l di-pres falta plan', 'data-esperado': p.id }, h('div', { class: 'di-txt' }, h('b', {}, `${planRec(p) ? '🔁' : '📅'} ${p.nome || p.empresa || '(a completar)'}`),
+        h('small', {}, [p.nome ? p.empresa : '', p.txt, p.sala ? rotSala(p.sala, p.sala_det, p.sala_nome) : '', planRec(p) ? `toda ${semRot(p)}` : 'planejada'].filter(Boolean).join(' · ')), nm),
+      h('div', { class: 'di-ac' }, h('button', { type: 'button', class: 'mini primary', 'data-planchegou': p.id, onclick: async () => {
+          if (!ehHoje && !hEnt.value) { toast('Informe a hora de entrada'); hEnt.focus(); return; } if (await chegouPlano(p, dia, hora(), nm ? nm.value : '')) re(); } }, '✔ Chegou'),
+        h('button', { type: 'button', class: 'mini', 'data-plannaoveio': p.id, onclick: async () => { await naoVeioPlano(p, dia); re(); } }, 'não veio'))); });
+  const naoVeioL = naoVeioP.map(p => { const x = planX(p, dia), nd = h('input', { type: 'date', min: (() => { const d = new Date(+dia.slice(0, 4), +dia.slice(5, 7) - 1, +dia.slice(8, 10) + 1); return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`; })(), 'data-planremdata': p.id });
+    return h('div', { class: 'di-l di-pres res', 'data-plannaoveiol': p.id }, h('div', { class: 'di-txt' }, h('b', {}, `não veio: ${p.empresa || ''}${p.nome ? ' · ' + p.nome : ''}`), h('small', {}, [p.txt, x.remarcada_para ? `remarcada para ${diBr(x.remarcada_para)}` : ''].filter(Boolean).join(' · '))),
+      x.remarcada_para ? null : h('div', { class: 'di-ac' }, nd, h('button', { type: 'button', class: 'mini primary', 'data-planremarcar': p.id, onclick: async () => { if (await remarcarPlano(p, dia, nd.value)) re(); } }, '↻ remarcar'))); });
   // lançar: lista suspensa com busca no cadastro (fixos e não fixos), quem veio por último primeiro; "+ Pessoa nova" só para quem não está na lista
   const presentes = new Set(doDia.map(r => r.pessoa).filter(Boolean));
   const ordem = [...cad].sort((a, b) => (ult[b.id] || 0) - (ult[a.id] || 0) || (a.nome || '').localeCompare(b.nome || ''));
@@ -2902,36 +3091,53 @@ function secPresenca(dia, re) {
   const desenha = () => { const q = busNorm(busca.value).split(/\s+/).filter(Boolean);
     const L = ordem.filter(p => !presentes.has(p.id) && q.every(t => busNorm(`${p.nome} ${p.empresa || ''} ${p.funcao || ''}`).includes(t))).slice(0, 30); sug.innerHTML = '';
     for (const p of L) sug.append(h('div', { class: 'di-sug', 'data-pessugl': p.id },
-      h('button', { type: 'button', class: 'di-sugbt', role: 'option', 'data-pessug': p.id, onclick: () => chegou(p) }, h('b', {}, p.nome + (p.equipe ? ' (equipe)' : '')), h('small', {}, [p.empresa, p.funcao, ult[p.id] ? 'veio em ' + diBr(isoLocal(ult[p.id]).slice(0, 10)).slice(0, 5) : 'ainda não veio'].filter(Boolean).join(' · '))),
+      h('button', { type: 'button', class: 'di-sugbt', role: 'option', 'data-pessug': p.id, onclick: () => chegou(p) }, h('b', {}, p.nome + (p.equipe ? ' (equipe)' : '')), h('small', {}, [p.empresa, p.funcao, p.casa ? 'da casa' : '', ult[p.id] ? 'veio em ' + diBr(isoLocal(ult[p.id]).slice(0, 10)).slice(0, 5) : 'ainda não veio'].filter(Boolean).join(' · '))),
       h('button', { type: 'button', class: 'mini' + (p.fixa ? ' on' : ''), 'data-pesfixa': p.id, 'aria-pressed': String(!!p.fixa), title: 'Fixo: entra sozinho com o Cheguei', onclick: async () => { await setDiario('pessoa', p.id, { fixa: p.fixa ? 0 : 1 }, p.fixa ? 'deixou de ser fixa' : 'pessoa fixa', p.nome); re(); } }, p.fixa ? '📌 fixo' : '📌'),
+      h('button', { type: 'button', class: 'mini' + (p.casa ? ' on' : ''), 'data-pescasa': p.id, 'aria-pressed': String(!!p.casa), title: 'Equipe da casa: não pergunta "o que foi feito"', onclick: async () => { await setDiario('pessoa', p.id, { casa: p.casa ? 0 : 1 }, p.casa ? 'deixou de ser da casa' : 'equipe da casa', p.nome); re(); } }, '🏠'),
+      h('button', { type: 'button', class: 'mini', 'data-pesedit': p.id, title: 'Corrigir o cadastro (nome, empresa, função)', onclick: () => formPessoa(p, re) }, '✎'),
       h('button', { type: 'button', class: 'mini', 'data-pestirar': p.id, title: 'Tirar do cadastro (não apaga os dias já registrados)', onclick: async () => { if (!confirm(`Tirar "${p.nome}" do cadastro de pessoas?`)) return; await setDiario('pessoa', p.id, { inativa: 1 }, 'saiu do cadastro', p.nome); re(); } }, '✕')));
     if (!L.length) sug.append(h('p', { class: 'sub', id: 'pesSugVazio' }, q.length ? 'Não está na lista: use "+ Pessoa nova" abaixo.' : 'Ninguém no cadastro ainda: use "+ Pessoa nova" abaixo.'));
   };
   busca.oninput = desenha; desenha();
-  const nn = h('input', { type: 'text', id: 'pesNome', placeholder: 'nome (ou a equipe, ex.: Eletricistas)', maxlength: 80, autocomplete: 'off' }), ne = h('input', { type: 'text', id: 'pesEmpresa', placeholder: 'empresa', maxlength: 80 }), nf = h('input', { type: 'text', id: 'pesFuncao', placeholder: 'função', maxlength: 80 });
-  const nfx = h('input', { type: 'checkbox', id: 'pesFixa' }), nq = h('input', { type: 'checkbox', id: 'pesEquipe' }), nx = h('input', { type: 'number', id: 'pesN', min: 1, value: 2, style: 'width:70px' });
+  const nn = h('input', { type: 'text', id: 'pesNome', placeholder: 'nome (ou a equipe, ex.: Eletricistas)', maxlength: 80, autocomplete: 'off' }), ne = h('input', { type: 'text', id: 'pesEmpresa', placeholder: 'empresa', maxlength: 80 }), nf = h('input', { type: 'text', id: 'pesFuncao', placeholder: 'função (opcional)', maxlength: 80 });
+  const nfx = h('input', { type: 'checkbox', id: 'pesFixa' }), ncs = h('input', { type: 'checkbox', id: 'pesCasa' }), nq = h('input', { type: 'checkbox', id: 'pesEquipe' }), nx = h('input', { type: 'number', id: 'pesN', min: 1, value: 2, style: 'width:70px' });
   const nac = h('input', { type: 'checkbox', id: 'pesACompletar', onchange: () => { nn.disabled = nac.checked; if (nac.checked) nn.value = ''; } });
+  // ciclo 22b (itens 1 e 2): pessoa nova = nome e empresa; confirmação visível; "nome a completar" da mesma empresa no dia = pergunta se é a mesma pessoa
   const addPes = async () => { const v = nn.value.trim(), emp = ne.value.trim(), eq = nq.checked ? 1 : 0, n = eq ? Math.max(1, +nx.value || 1) : 1;
     if (!ehHoje && !hEnt.value) { toast('Informe a hora de entrada'); hEnt.focus(); return; }
     if (nac.checked) { if (!emp) { toast('Com nome a completar, escreva ao menos a empresa'); ne.focus(); return; }
-      await setDiario('pres', `pres-${dia}-${diId('anon')}`, { pessoa: '', nome: '', nome_pend: 1, empresa: emp, funcao: nf.value.trim(), equipe: eq, n, apagado: 0, dia, ent: hEnt.value || '' }, 'entrada (nome a completar)', emp); re(); return; }
+      const r = await setDiario('pres', `pres-${dia}-${diId('anon')}`, { pessoa: '', nome: '', nome_pend: 1, empresa: emp, funcao: nf.value.trim(), equipe: eq, n, apagado: 0, dia, ent: hora() }, 'entrada (nome a completar)', emp); presNova(r); re(); return; }
     if (!v) { toast('Escreva o nome (ou marque "nome a completar")'); nn.focus(); return; }
+    if (!emp) { toast('Escreva a empresa'); ne.focus(); return; }
     if (cad.some(p => prepNorm(p.nome) === prepNorm(v) && prepNorm(p.empresa) === prepNorm(emp))) { toast('Essa pessoa já está no cadastro: escolha na lista'); busca.value = v; desenha(); return; }
-    const p = await setDiario('pessoa', diId('pessoa'), { nome: v, empresa: emp, funcao: nf.value.trim(), equipe: eq, n, fixa: nfx.checked ? 1 : 0 }, 'pessoa nova', v);
-    await lancarPres(p, dia, hEnt.value); re(); };
+    const anon = doDia.find(r => semNome(r) && !r.equipe && prepNorm(r.empresa) === prepNorm(emp));
+    if (anon && confirm(`Já há "(nome a completar) · ${anon.empresa}" no site desde ${anon.ent || '—'}. É a mesma pessoa?\n\nOK = é a mesma (completa o nome)\nCancelar = é outra pessoa`)) {
+      await completarNome(anon, v); if (nf.value.trim() && !anon.funcao) await setDiario('pres', anon.id, { funcao: nf.value.trim() }, 'funcao', nf.value.trim());
+      const p = pesDe(diReg()[anon.id].pessoa); if (p && (nfx.checked || ncs.checked)) await setDiario('pessoa', p.id, { fixa: nfx.checked ? 1 : 0, casa: ncs.checked ? 1 : 0 }, 'cadastro', v);
+      presNova(diReg()[anon.id]); re(); return; }
+    const p = await setDiario('pessoa', diId('pessoa'), { nome: v, empresa: emp, funcao: nf.value.trim(), equipe: eq, n, fixa: nfx.checked ? 1 : 0, casa: ncs.checked ? 1 : 0 }, 'pessoa nova', v);
+    await lancarPres(p, dia, hora()); re(); };
   const confAqui = lastP && lastP.tipo === 'cheguei', confSaiu = lastP && lastP.tipo === 'sai';
   const nAgora = agora.reduce((a, r) => a + (r.equipe ? +r.n || 1 : 1), 0) + (confAqui ? 1 : 0);
+  // saída em grupo (item 4): marcar várias pessoas → "saíram às hh:mm" (hora editável)
+  const hGr = h('input', { type: 'time', id: 'presGrupoHora', value: diHora(Date.now()) });
+  const grupo = ehHoje && agora.length > 1 ? h('div', { class: 'di-form', id: 'presGrupo' }, h('small', {}, 'Saída em grupo: marque as pessoas ☑ e'), h('label', {}, 'saíram às ', hGr),
+    h('button', { type: 'button', class: 'mini primary', id: 'btnPresGrupo', onclick: async () => { if (!sel.size) { toast('Marque quem saiu'); return; } if (!hGr.value) { toast('Informe a hora'); return; }
+      await sairam(agora.filter(r => sel.has(r.id)), hGr.value, dia, re); } }, '⬅ Saíram')) : null;
   return h('section', { class: 'di-sec presenca', id: 'diPessoas', 'data-dia': dia }, h('h3', {}, `👥 Presença – ${nAgora} no site ${ehHoje ? 'agora' : 'em ' + diBr(dia)}`),
+    nova ? h('p', { class: 'di-confirma', id: 'presConfirma', role: 'status' }, nova.txt) : null,
     antSolta.length ? h('div', { class: 'di-ant', id: 'presAnt' }, h('b', {}, `⚠ Sem saída de dia anterior (${antSolta.length}) – informe a saída`), antSolta.map(r => linha(r, 'ant'))) : null,
     h('h4', {}, ehHoje ? 'No site agora' : 'No site (sem saída)'), h('div', { class: 'di-lista', id: 'presAgora' }, confAqui ? linhaConf() : null, agora.map(r => linha(r, 'agora')),
-      !agora.length && !confAqui ? h('p', { class: 'sub' }, 'Ninguém.') : null),
-    faltam.length || naoVieram.length ? h('h4', {}, `Fixos que não chegaram (${faltam.length})`) : null,
-    faltam.length ? h('div', { class: 'di-lista', id: 'presFaltam' }, faltaL) : null,
+      !agora.length && !confAqui ? h('p', { class: 'sub' }, 'Ninguém.') : null), grupo,
+    faltam.length || esper.length || naoVieram.length || naoVeioP.length ? h('h4', {}, `Esperados ${ehHoje ? 'hoje' : 'no dia'} (${faltam.length + esper.length})`) : null,
+    faltam.length || esper.length ? h('div', { class: 'di-lista', id: 'presFaltam' }, faltaL, planL) : null,
+    naoVeioL.length ? h('div', { class: 'di-lista', id: 'planNaoVeio' }, naoVeioL) : null,
     naoVieram.length ? h('p', { class: 'sub', id: 'presNaoVieram' }, 'Não vieram: ' + naoVieram.map(p => p.nome).join(', ')) : null,
-    h('h4', {}, `Saíram ${ehHoje ? 'hoje' : 'no dia'} (${sairam.length + (confSaiu ? 1 : 0)})`), h('div', { class: 'di-lista', id: 'presSairam' }, confSaiu ? linhaConf() : null, sairam.map(r => linha(r, 'sairam'))),
+    h('h4', {}, `Saíram ${ehHoje ? 'hoje' : 'no dia'} (${sairamL.length + (confSaiu ? 1 : 0)})`), h('div', { class: 'di-lista', id: 'presSairam' }, confSaiu ? linhaConf() : null, sairamL.map(r => linha(r, 'sairam'))),
     h('div', { class: 'di-lanca', id: 'presLancar' }, h('b', {}, '+ Lançar presença'), h('label', {}, 'Entrada ', hEnt), busca, sug),
-    h('div', { class: 'di-form', id: 'pesNovaForm' }, h('b', {}, '+ Pessoa nova'), nn, ne, nf, h('label', { class: 'chk' }, nac, ' nome a completar (só empresa e função)'), h('label', { class: 'chk' }, nfx, ' fixa (todos os dias com Cheguei)'), h('label', { class: 'chk' }, nq, ' equipe, sem nomes'), h('label', {}, 'nº ', nx), h('button', { type: 'button', id: 'btnPesNova', onclick: addPes }, '+ Pessoa nova')),
-    h('p', { class: 'sub' }, 'Só nome, empresa e função. Documento, telefone e foto não entram aqui.'));
+    h('div', { class: 'di-form', id: 'pesNovaForm' }, h('b', {}, '+ Pessoa nova'), nn, ne, nf, h('label', { class: 'chk' }, nac, ' nome a completar (só empresa e função)'), h('label', { class: 'chk' }, nfx, ' fixa (todos os dias com Cheguei)'),
+      h('label', { class: 'chk' }, ncs, ' equipe da casa'), h('label', { class: 'chk' }, nq, ' equipe, sem nomes'), h('label', {}, 'nº ', nx), h('button', { type: 'button', id: 'btnPesNova', onclick: addPes }, '+ Pessoa nova')),
+    h('p', { class: 'sub' }, 'Nome e empresa (função, se souber). Documento, telefone e foto não entram aqui.'));
 }
 
 // O que falta resolver num dia: Saí do conferente, presenças sem saída (do dia e de dias anteriores), nome a completar, fotos sem sala.
@@ -2985,7 +3191,9 @@ async function telaRevisao(o = {}) {
     for (let i = 0; i < F.abertas.length; i++) if (inPes[i].value) await setDiario('pres', F.abertas[i].id, { sai: inPes[i].value, ...(fechar ? { sai_fech: 1 } : {}) }, 'sai', `${inPes[i].value}${fechar ? ' (no fechamento)' : ' (revisão)'}`);
     for (const [inp, tipo] of [[inChe, 'cheguei'], [inSai, 'sai']]) if (inp && inp.value) {
       const ts = diTsDia(inp.value, dia); await setDiario('ponto', diId('ponto'), { tipo, hora: ts, dia, ...(fechar ? { no_fech: 1 } : { na_revisao: 1 }) }, tipo === 'cheguei' ? 'Cheguei' : 'Saí', `${diHora(ts)}${fechar ? ' (no fechamento)' : ' (revisão)'}`); }
-    for (let i = 0; i < F.nomes.length; i++) if (inNome[i].value.trim()) await completarNome(F.nomes[i], inNome[i].value);
+    const juntadas = [];   // ciclo 22b (item 1): o nome completado é de quem já está no dia → junta e AVISA (antes juntava calado)
+    for (let i = 0; i < F.nomes.length; i++) if (inNome[i].value.trim()) { const m = await completarNome(F.nomes[i], inNome[i].value); if (typeof m === 'string') juntadas.push(m); }
+    if (juntadas.length) alert(juntadas.join(' · '));
     for (let i = 0; i < F.equipes.length; i++) if (inEq[i].value.trim()) await nomearEquipe(diReg()[F.equipes[i].id], inEq[i].value);   // depois das saídas: os nomes levam a saída
   };
   const secFalta = h('section', { class: 'di-sec rev-falta', id: 'revFalta' }, h('h3', {}, '⚠ Falta resolver'),
@@ -3028,7 +3236,7 @@ async function telaRevisao(o = {}) {
       : r.k === 'fato' ? [h('b', {}, `${ic} ${nm}`), h('span', {}, [r.oque, r.quem, r.txt].filter(Boolean).join(' · ') || '(sem texto)'), r.interno ? h('small', {}, '🔒 interno') : null,
         h('button', { type: 'button', class: 'mini', 'data-revedit': r.id, onclick: () => formFato(r.tipo, r, '', { depois: () => re() }) }, '✎')]
       : r.k === 'pend' ? [h('b', {}, '📌 Pendência'), edita(r, 'desc', 'text', 'descrição')]
-      : r.k === 'prox' ? [h('b', {}, `➡ Próxima atividade (${diBr(r.data).slice(0, 5)})`), edita(r, 'txt', 'text', 'atividade')]
+      : r.k === 'prox' ? [h('b', {}, planRec(r) ? `📅 Planejada (toda ${semRot(r)})` : `📅 Planejada (${diBr(r.data).slice(0, 5)})`), r.empresa ? h('small', {}, [r.empresa, r.nome].filter(Boolean).join(' · ')) : null, edita(r, 'txt', 'text', 'atividade')]
       : r.k === 'ativ' ? [h('b', {}, `🛠 ${atRot(r)}`), h('small', { 'data-revsit': r.id }, [sitDia(r), atSobre(r)].filter(Boolean).join(' · ')), h('button', { type: 'button', class: 'mini', 'data-revedit': r.id, onclick: () => formAtividade(r, { depois: () => re() }) }, '✎')]
       : r.k === 'ocor' ? [h('b', {}, OC_NOME[r.cat] || 'Ocorrência'), h('span', {}, r.txt || ''), h('small', { 'data-revsit': r.id }, [sitDia(r), ocLocal(r)].filter(Boolean).join(' · ')), h('button', { type: 'button', class: 'mini', 'data-revedit': r.id, onclick: () => formOcorrencia(r, { depois: () => re() }) }, '✎')]
       : r.k === 'clima' ? [h('b', {}, '☁ Clima'), h('span', {}, [r.manha && 'manhã ' + r.manha, r.tarde && 'tarde ' + r.tarde, r.parou === 'S' ? 'a chuva parou o trabalho' : ''].filter(Boolean).join(' · ') || '—')]
@@ -3037,6 +3245,14 @@ async function telaRevisao(o = {}) {
     linhas.length ? h('div', { class: 'di-lista' }, linhas.map(r => h('div', { class: 'di-l rev-l' + (r.dia < dia ? ' rev-antes' : ''), 'data-revlinha': r.id, 'data-revk': r.k, ...(r.dia < dia ? { 'data-revantes': r.k } : {}) },
       h('span', { class: 'rev-h' }, r.k === 'clima' || !hora(r) ? '—' : diHora(hora(r))), h('div', { class: 'di-txt' }, desc(r), lancadaDepois(r) ? h('small', { class: 'rev-lanc', 'data-lancada': r.id }, rotLancada(r)) : null,
         r.corr_fechado ? h('small', { class: 'rev-corr' }, 'correção de dia fechado – vai no próximo pacote') : null)))) : h('p', { class: 'sub' }, 'Nenhum registro neste dia.'));
+  // ciclo 22b (item 14): revisar os textos ditados do dia (atividades, ocorrências, anotações) antes de fechar – editáveis aqui mesmo
+  const textos = [...diLista('ativ', r => !r.prep && r.sit !== 'na' && (r.dia === dia || r.dia_fim === dia)), ...diLista('ocor', r => r.dia === dia || r.enc_dia === dia), ...diLista('fato', r => r.dia === dia && !r.migrado_para && !!r.txt)];
+  const caixa = (r, c, rot) => h('label', { class: 'full' }, rot, h('textarea', { rows: 2, maxlength: 600, 'data-revtexto': `${c}:${r.id}`, onchange: async ev => { const v = ev.target.value.trim(); if (!v && c === 'txt') { toast('O texto não pode ficar vazio'); return; } await setDiario(r.k, r.id, { [c]: v }, `texto revisado (${c})`, v); toast('Texto alterado'); } }, r[c] || ''));
+  const secTextos = h('section', { class: 'di-sec', id: 'revTextos' }, h('h3', {}, `📝 Revisar textos ditados (${textos.length})`),
+    textos.length ? h('p', { class: 'sub' }, 'Confira o que o ditado escreveu (nomes, siglas, tags) antes de fechar. O que mudar aqui guarda o texto anterior no histórico.') : h('p', { class: 'sub' }, 'Nenhum texto ditado neste dia.'),
+    textos.map(r => h('div', { class: 'di-l rev-texto', 'data-revtextoid': r.id }, h('div', { class: 'di-txt' }, h('b', {}, r.k === 'ativ' ? `🛠 ${AT_NOME[r.tipo] || 'Atividade'}` : r.k === 'ocor' ? (OC_NOME[r.cat] || 'Ocorrência') : `📝 ${(DI_FATO[r.tipo] || ['', 'Anotação'])[1]}`),
+      caixa(r, 'txt', ''), r.k === 'ativ' && (r.quem_livre || (!r.quem_pessoas && !r.quem_pessoa && r.quem)) && String(r.quem_livre || r.quem).length > 40 ? caixa(r, r.quem_livre ? 'quem_livre' : 'quem', '⚠ "quem faz" longo – é descrição ditada?') : null,
+      r.k === 'ocor' && r.enc_txt ? caixa(r, 'enc_txt', 'encerramento') : null))));
   // 3. lançar com hora passada: Presença, Atividade, Ocorrência ou Anotação (ciclo 21b: os quatro), em qualquer dia
   const telaPres = () => { const st = ($('#modal .mbox') || {}).scrollTop || 0;
     modal(h('div', { class: 'ficha diario', id: 'revPresenca', 'data-dia': dia }, h('h2', {}, `👥 Presença · ${diBr(dia)}`), secPresenca(dia, telaPres),
@@ -3055,7 +3271,7 @@ async function telaRevisao(o = {}) {
     S._pendFech = await pendenciasPacote(); ok = true; fecharModal();
   } },
     h('h2', {}, `🗓 Revisão do dia${fechar ? ' – antes de fechar' : ''}`), h('div', { class: 'grid' }, h('label', {}, 'Dia ', sel), h('label', {}, 'Outro dia ', outro)),
-    secFalta, secLinhas, secLanc,
+    secFalta, secTextos, secLinhas, secLanc,
     fechar ? h('div', { class: 'acts' }, h('button', { type: 'button', id: 'btnAntesCancelar', onclick: () => fecharModal() }, 'Cancelar'),
       h('button', { type: 'submit', class: 'primary', id: 'btnAntesOk' }, '⬇ Registrar e fechar o dia'))
       : h('div', { class: 'acts' }, h('button', { type: 'button', class: 'primary', id: 'btnRevFechar', onclick: () => fecharModal() }, 'Fechar')));
@@ -3075,7 +3291,7 @@ async function telaRevisao(o = {}) {
 // frase); aberta aparece no Diário de cada dia até encerrar. "Nota ao gestor (OC-nn)" só marca: nada é enviado nem numerado.
 // Grupo ("grupo"): nome + lista de equipamentos; vai e volta nos pacotes; editável; um equipamento pode estar em mais de um grupo. Grupos
 // automáticos: os prefixos de tag que a sala já filtra (HTAN, HTBP…), sem precisar salvar.
-const AT_TIPOS = [['identificar', 'Identificar'], ['separar', 'Separar'], ['mover', 'Mover'], ['preparar', 'Preparar'], ['embalar', 'Embalar'], ['limpar', 'Limpar'], ['organizar', 'Organizar'], ['outro', 'Outro']];
+const AT_TIPOS = [['identificar', 'Identificar'], ['separar', 'Separar'], ['mover', 'Mover'], ['preparar', 'Preparar'], ['embalar', 'Embalar'], ['limpar', 'Limpar'], ['organizar', 'Organizar'], ['inspecionar', 'Inspecionar / avaliar'], ['outro', 'Outro']];   // ciclo 22b (item 13): inspecionar / avaliar
 const AT_NOME = Object.fromEntries(AT_TIPOS);
 const OC_CAT = [['seguranca', '⛑ Segurança'], ['ambiental', '🌿 Ambiental'], ['dano', '💥 Dano'], ['acesso', '🚪 Acesso'], ['outro', '• Outro']];
 const OC_NOME = Object.fromEntries(OC_CAT);
@@ -3087,12 +3303,13 @@ const atAndamento = r => !!r && r.k === 'ativ' && !r.apagado && r.sit === 'andam
 const atVelha = (r, dia = isoDia()) => atAndamento(r) && diasEntre(r.dia, dia) > AT_DIAS_AVISO;
 const ocAberta = r => !!r && r.k === 'ocor' && !r.apagado && r.sit !== 'encerrada';
 const atSobre = r => (r.tags || []).length ? `${r.tags.length === 1 ? 'equipamento' : r.tags.length + ' equipamentos'}: ${r.tags.slice(0, 6).join(', ')}${r.tags.length > 6 ? '…' : ''}${r.grupo && r.grupo.nome ? ' (grupo ' + r.grupo.nome + ')' : ''}`
-  : r.sala ? `sala ${r.sala}` : r.prep ? 'Preparação do site' : '';
+  : r.sala || r.sala_det ? rotSala(r.sala, r.sala_det, r.sala_nome) : r.prep ? 'Preparação do site' : '';
 const atRot = r => `${AT_NOME[r.tipo] || 'Atividade'}: ${r.txt || '(sem frase)'}`;
+const QUEM_CONF = 'conferente';   // ciclo 22b (item 24): o conferente na lista de quem faz
 const atQuem = r => (r.quem ? `quem faz: ${r.quem}` : '');
 const atSit = r => (r.sit === 'concluida' ? `concluída${r.dia_fim && r.dia_fim !== r.dia ? ' em ' + diBr(r.dia_fim).slice(0, 5) : ''}${r.fim ? ' às ' + diHora(r.fim) : ''}` : r.sit === 'nao_feita' ? 'não feita' : r.sit === 'na' ? 'N/A'
   : `em andamento desde ${diBr(r.dia).slice(0, 5)}${r.ini ? ' ' + diHora(r.ini) : ''}`);
-const ocLocal = r => [r.sala ? `sala ${r.sala}` : '', r.tag ? `equipamento ${r.tag}` : ''].filter(Boolean).join(' · ');
+const ocLocal = r => [rotSala(r.sala, r.sala_det, r.sala_nome), r.tag ? `equipamento ${r.tag}` : ''].filter(Boolean).join(' · ');
 // grupos: os salvos (registro "grupo") e os automáticos (prefixo da tag, como os botões do filtro da sala)
 const gruposSalvos = () => diLista('grupo', g => (g.tags || []).length).sort((a, b) => (a.nome || '').localeCompare(b.nome || ''));
 const gruposAuto = () => { const m = new Map(); for (const e of (S.seed && S.seed.equips) || []) { if (!e.tag) continue; const p = prefixo(e.tag); if (!m.has(p)) m.set(p, []); m.get(p).push(e.tag); }
@@ -3126,9 +3343,10 @@ function formGrupo(g, depois) {
 }
 // fotos de um registro do Diário (atividade: fase "ini" / "fim"; ocorrência: sem fase)
 async function fotosDo(id, fase) { return (await DB.all('fotos')).filter(f => f.diario === id && !f.desc && (!fase || (f.fase || 'ini') === fase)); }
-function blocoFotos(id, fase, max, rot) {
-  const box = h('span', { class: 'prep-th', 'data-fotosde': `${id}:${fase || ''}` }), cont = h('span', {}, '');
-  const desenha = async () => { const fs = await fotosDo(id, fase); box.innerHTML = ''; cont.textContent = ` ${fs.length} de ${max}`;
+// ciclo 22b (item 17): sem limite de fotos por registro (atividade de vários dias: as fotos vão sendo juntadas; cada uma leva a data dela)
+function blocoFotos(id, fase, _max, rot) {
+  const max = Infinity, box = h('span', { class: 'prep-th', 'data-fotosde': `${id}:${fase || ''}` }), cont = h('span', {}, '');
+  const desenha = async () => { const fs = await fotosDo(id, fase); box.innerHTML = ''; cont.textContent = ` ${fs.length} foto(s)`;
     for (const f of fs) { const im = h('img', { alt: f.id }); urlFoto(f.id).then(u => { if (u) im.src = u; }); box.append(h('figure', { 'data-foto': f.id }, im, btnApagar(f.id, desenha))); } };
   const pega = async (fl, gx) => { const ja = (await fotosDo(id, fase)).length; for (const f1 of fl.slice(0, Math.max(0, max - ja))) await addFoto(f1, null, 'DIARIO', { diario: id, ...(fase ? { fase } : {}), ...(gx || {}) }); if (fl.length > max - ja) toast(`Até ${max} foto(s)`); desenha(); };
   const inId = fase === 'fim' ? 'inFotoAtFim' : fase === 'ini' ? 'inFotoAtIni' : 'inFotoOc';
@@ -3159,10 +3377,18 @@ function formAtividade(r, opt = {}) {
   const sg = selGrupo('atGrupo', '', '+ equipamentos de um grupo…', ev => { const g = grupoPorId(ev.target.value); ev.target.value = ''; if (!g) return; tags = [...new Set([...tags, ...g.tags])]; grupo = { id: g.id, nome: g.nome }; desenhaT(); toast(`${g.tags.length} equipamento(s) do grupo ${g.nome}`); });
   boxEq.append(lista, h('div', { class: 'di-form' }, addT, h('button', { type: 'button', id: 'btnAtTagAdd', onclick: porT }, '+ pôr'), sg),
     h('div', { class: 'di-form' }, h('button', { type: 'button', id: 'atSalvarGrupo', onclick: async () => { if (gNome.hidden) { gNome.hidden = false; gNome.focus(); return; } const g = await salvarGrupo('', gNome.value, tags); if (g) { grupo = { id: g.id, nome: g.nome }; gNome.hidden = true; gNome.value = ''; } } }, '💾 Salvar como grupo'), gNome));
-  const sala = h('input', { type: 'text', id: 'atSala', list: 'dlSalas', maxlength: 60, placeholder: 'sala', autocomplete: 'off', value: pre.sala || '' }); boxSala.append(sala);
-  const cad = diLista('pessoa', p => !p.inativa && String(p.nome || '').trim());
-  const quemP = h('select', { id: 'atQuemPessoa' }, h('option', { value: '' }, '— do cadastro —'), cad.map(p => h('option', { value: p.id, selected: p.id === pre.quem_pessoa }, `${p.nome}${p.empresa ? ' · ' + p.empresa : ''}`)));
-  const quem = h('input', { type: 'text', id: 'atQuem', maxlength: 120, placeholder: 'ou texto livre (ex.: equipe da transportadora)', value: pre.quem_pessoa ? '' : (pre.quem || '') });
+  const lc = campoLocal('atSala', pre.sala || '', pre.sala_det || ''); boxSala.append(lc.el); const sala = lc.inp;
+  // ciclo 22b (item 24): quem faz = várias pessoas (cadastro, equipe da casa e o próprio conferente) + texto livre; guarda os ids e os nomes do momento
+  const cad = diLista('pessoa', p => !p.inativa && String(p.nome || '').trim()), conf = S.meta.conferente || 'Conferente';
+  const nomeQ = id => (id === QUEM_CONF ? conf : (pesDe(id) || {}).nome || ((pre.quem_nomes || [])[(pre.quem_pessoas || []).indexOf(id)]) || '');
+  let quemIds = [...new Set((pre.quem_pessoas && pre.quem_pessoas.length ? pre.quem_pessoas : pre.quem_pessoa ? [pre.quem_pessoa] : []).filter(Boolean))];
+  const quemLista = h('div', { class: 'at-tags', id: 'atQuemLista' });
+  const desenhaQ = () => { quemLista.innerHTML = ''; for (const q of quemIds) quemLista.append(h('span', { class: 'chip on', 'data-atquem': q }, nomeQ(q) + (q === QUEM_CONF ? ' (conferente)' : ''), h('button', { type: 'button', class: 'mini', 'data-atquemtira': q, onclick: () => { quemIds = quemIds.filter(x => x !== q); desenhaQ(); } }, '✕'))); };
+  const optP = p => h('option', { value: p.id }, `${p.nome}${p.empresa ? ' · ' + p.empresa : ''}`);
+  const quemP = h('select', { id: 'atQuemPessoa', onchange: ev => { const v = ev.target.value; ev.target.value = ''; if (v && !quemIds.includes(v)) { quemIds.push(v); desenhaQ(); } } }, h('option', { value: '' }, '+ pessoa (cadastro, casa, conferente)'),
+    h('option', { value: QUEM_CONF }, `${conf} (conferente)`), cad.some(p => p.casa) ? h('optgroup', { label: 'Equipe da casa' }, cad.filter(p => p.casa).map(optP)) : null, h('optgroup', { label: 'Cadastro' }, cad.filter(p => !p.casa).map(optP)));
+  const livre0 = pre.quem_pessoas && pre.quem_pessoas.length ? (pre.quem_livre || '') : pre.quem_pessoa ? '' : (pre.quem || '');
+  const quem = h('input', { type: 'text', id: 'atQuem', maxlength: 120, placeholder: 'e/ou texto livre (ex.: equipe da transportadora)', value: livre0 });
   const ini = h('input', { type: 'time', id: 'atIni', value: r && r.ini ? diHora(r.ini) : (outroDia ? '' : diHora(Date.now())) });
   const fimH = h('input', { type: 'time', id: 'atFimJa', value: '' });
   const concPrep = h('input', { type: 'checkbox', id: 'atConcluiPrep', checked: !!pre.conclui_preparado });
@@ -3170,18 +3396,23 @@ function formAtividade(r, opt = {}) {
   const sem = new Set(), semBox = h('div', { class: 'di-seg', id: 'atSemana', hidden: true }, SEMANA.map((d, k) => h('button', { type: 'button', class: 'chip', 'data-atsem': k, 'aria-pressed': 'false',
     onclick: ev => { if (sem.has(k)) sem.delete(k); else sem.add(k); ev.target.classList.toggle('on', sem.has(k)); ev.target.setAttribute('aria-pressed', String(sem.has(k))); } }, d)));
   const rec = h('input', { type: 'checkbox', id: 'atRec', onchange: () => { semBox.hidden = !rec.checked; } });
-  const fIni = blocoFotos(id, 'ini', 4, 'Foto do início (opcional)');
-  const valores = () => { const m = (form.querySelector('input[name=atSobre]:checked') || {}).value || 'nada', p = cad.find(x => x.id === quemP.value);
-    return { tipo: tipo.value, txt: txt.value.trim(), tags: m === 'eq' ? [...tags] : [], grupo: m === 'eq' && grupo && tags.length ? grupo : null, sala: m === 'sala' ? sala.value.trim() : '', quem_pessoa: p ? p.id : '', quem: p ? p.nome : quem.value.trim(),
+  const fIni = blocoFotos(id, 'ini', 0, novo ? 'Fotos do início (opcionais)' : 'Fotos do início e do acompanhamento (opcionais, sem limite)');
+  const valores = () => { const m = (form.querySelector('input[name=atSobre]:checked') || {}).value || 'nada', l = lc.valor(), nomes = quemIds.map(nomeQ), livre = quem.value.trim();
+    return { tipo: tipo.value, txt: txt.value.trim(), tags: m === 'eq' ? [...tags] : [], grupo: m === 'eq' && grupo && tags.length ? grupo : null, sala: m === 'sala' ? l.sala : '', sala_det: m === 'sala' ? l.sala_det : '', sala_nome: m === 'sala' ? l.sala_nome : '',
+      quem_pessoa: quemIds.find(x => x !== QUEM_CONF) || '', quem_pessoas: [...quemIds], quem_nomes: nomes, quem_livre: livre, quem: [...nomes, livre].filter(Boolean).join(', '),
+      ...(pre.plano ? { plano: pre.plano, txt_plano: pre.txt_plano || '' } : {}),
       conclui_preparado: concPrep.checked ? 1 : 0, interno: interno.checked ? 1 : 0, ...(opt.prep || pre.prep ? { prep: opt.prep || pre.prep } : {}) }; };
   const confere = v => { if (!v.txt) { toast('Escreva a frase da atividade'); txt.focus(); return false; } if (outroDia && !ini.value) { toast('Informe a hora do início'); ini.focus(); return false; }
     if ((form.querySelector('input[name=atSobre]:checked') || {}).value === 'eq' && !v.tags.length) { toast('Escolha ao menos um equipamento (ou "nada")'); return false; } return true; };
   const salvar = async jaConcluida => {
+    // ciclo 22b (item 19c): o "quem faz" de texto livre recebeu a continuação da descrição ditada? (01/12) – pergunta e junta à frase
+    if (quem.value.trim().length > 60 && confirm(`O "quem faz" parece a continuação da descrição:\n"${quem.value.trim().slice(0, 120)}"\n\nOK = juntar à frase "O que é"\nCancelar = deixar como "quem faz"`)) { txt.value = `${txt.value.trim()} ${quem.value.trim()}`.trim(); quem.value = ''; }
     const v = valores(); if (!confere(v)) return;
     if (rec.checked && novo) { if (!sem.size) { toast('Escolha os dias da semana'); return; }
       await setDiario('ativmod', diId('ativmod'), { ...v, sem: [...sem].sort(), ativo: 1, dia }, 'atividade recorrente', v.txt);
       for (const f of await fotosDo(id)) await apagarFoto(f.id); toast(`Atividade recorrente: ${[...sem].sort().map(k => SEMANA[k]).join(', ')}`); volta(); return; }
-    const tIni = diTsDia(ini.value, dia) || (r ? r.ini : Date.now());
+    // ciclo 22b (item 23b): hora não mexida = a mesma (diTsDia arredonda para o minuto e o ✎ sem mudança virava alteração do dia passado)
+    const tIni = r && r.ini && ini.value === diHora(r.ini) ? r.ini : diTsDia(ini.value, dia) || (r ? r.ini : Date.now());
     if (jaConcluida) { const tFim = diTsDia(fimH.value, dia) || tIni; if (tFim < tIni) { toast('O fim é antes do início'); return; }
       if (v.tipo === 'mover' && v.tags.length) { await setDiario('ativ', id, { ...v, ini: tIni, sit: 'andamento', apagado: 0, dia }, 'atividade', v.txt); formConcluir(diReg()[id], { depois: volta, fim: fimH.value || diHora(tIni), dia }); return; }
       await setDiario('ativ', id, { ...v, ini: tIni, fim: tFim, dia_fim: dia, sit: 'concluida', apagado: 0, dia }, 'atividade concluída', v.txt); await aoConcluir(diReg()[id]);
@@ -3190,8 +3421,8 @@ function formAtividade(r, opt = {}) {
   form = h('form', { class: 'ficha', id: 'formAtiv', 'data-dia': dia, 'data-atid': id, onsubmit: async ev => { ev.preventDefault(); await salvar(false); } },
     h('h2', {}, `🛠 ${novo ? 'Atividade' : 'Atividade – editar'}${outroDia ? ' · ' + diBr(dia) : ''}`),
     h('div', { class: 'grid' }, h('label', {}, 'Tipo ', tipo), h('label', {}, outroDia ? `Início (${diBr(dia)})` : 'Início', ini), h('label', { class: 'full' }, 'O que é', txt)),
-    h('fieldset', { class: 'at-sobre' }, h('legend', {}, 'Sobre'), rad('eq', 'equipamentos'), rad('sala', '1 sala'), rad('nada', 'nada'), boxEq, boxSala),
-    h('div', { class: 'grid' }, h('label', {}, 'Quem faz ', quemP), h('label', {}, ' ', quem)),
+    h('fieldset', { class: 'at-sobre' }, h('legend', {}, 'Sobre'), rad('eq', 'equipamentos'), rad('sala', '1 sala / área externa'), rad('nada', 'nada'), boxEq, boxSala),
+    h('div', { class: 'at-quem' }, h('b', {}, 'Quem faz'), quemLista, h('div', { class: 'grid' }, h('label', {}, ' ', quemP), h('label', {}, ' ', quem))),
     fIni.el,
     h('label', { class: 'chk full' }, concPrep, ' conclui "Preparado" (ao concluir, marca a etapa 2 nos volumes dos equipamentos)'),
     h('label', { class: 'chk full' }, interno, ' Interno – não vai ao RDA da MD'),
@@ -3200,7 +3431,7 @@ function formAtividade(r, opt = {}) {
     h('div', { class: 'acts' }, h('button', { type: 'button', id: 'btnAtCancelar', onclick: async () => { if (novo) for (const f of await fotosDo(id)) await apagarFoto(f.id); volta(); } }, 'Cancelar'),
       novo ? h('span', { class: 'at-ja' }, h('label', {}, 'fim ', fimH), h('button', { type: 'button', id: 'btnAtConcluida', onclick: () => salvar(true) }, '✔ Já concluída')) : null,
       h('button', { type: 'submit', class: 'primary', id: 'btnAtSalvar' }, novo ? '▶ Abrir (em andamento)' : 'Salvar')));
-  modal(form); desenhaT(); mostra();
+  modal(form); desenhaT(); desenhaQ(); mostra();
 }
 // ao concluir: "conclui Preparado" marca a etapa 2; o item da Preparação do site fica feito ("mover" já atualizou o onde está)
 async function aoConcluir(r) {
@@ -3213,20 +3444,28 @@ async function aoConcluir(r) {
 function formConcluir(r, opt = {}) {
   const volta = opt.depois || (() => modal(telaDiario())), dia = opt.dia || (r.dia > isoDia() ? r.dia : isoDia()), outroDia = dia !== isoDia();
   const fim = h('input', { type: 'time', id: 'atFimHora', value: opt.fim || (outroDia ? '' : diHora(Date.now())) });
-  const fFim = blocoFotos(r.id, 'fim', 4, 'Foto do fim (opcional)');
+  const fFim = blocoFotos(r.id, 'fim', 0, 'Fotos do fim (opcionais)');
   const mover = r.tipo === 'mover' && (r.tags || []).length;
   const dest = mover ? r.tags.map(t => h('input', { type: 'text', list: 'dlSalas', 'data-atdest': t, maxlength: 80, placeholder: 'destino (sala ou local)', autocomplete: 'off', value: ((r.destinos || {})[t]) || '' })) : [];
   const nao = h('input', { type: 'text', id: 'atNaoMotivo', maxlength: 200, placeholder: 'por quê? (opcional)' });
+  // ciclo 22b (item 12): ao concluir, confirmar ou reescrever "o que foi feito de fato" – o relatório descreve o que o fiscal viu, não o que se
+  // pretendia; a frase do plano não conclui sem um toque de confirmação
+  const feito = h('textarea', { id: 'atFeitoTxt', rows: 2, maxlength: 400, placeholder: `o que foi feito de fato – ${DITAR}` }, r.txt || '');
+  const doPlano = !!(r.plano && r.txt_plano), confFeito = h('input', { type: 'checkbox', id: 'atFeitoConf' });
   const conclui = async () => {
     if (outroDia && !fim.value) { toast('Informe a hora do fim'); fim.focus(); return; }
+    const fd = feito.value.trim(); if (!fd) { toast('Escreva o que foi feito de fato'); feito.focus(); return; }
+    if (doPlano && fd === r.txt_plano.trim() && !confFeito.checked) { toast('Confirme (☑) que foi feito o que estava planejado, ou reescreva o que foi feito de fato'); feito.focus(); return; }
     const tFim = diTsDia(fim.value, dia) || Date.now(); if (dia === r.dia && r.ini && tFim < r.ini) { toast('O fim é antes do início'); return; }
     const ds = {}; for (const i of dest) { if (!i.value.trim()) { toast(`Informe o destino de ${i.dataset.atdest}`); i.focus(); return; } ds[i.dataset.atdest] = i.value.trim(); }
-    await setDiario('ativ', r.id, { sit: 'concluida', fim: tFim, dia_fim: dia, ...(mover ? { destinos: ds } : {}) }, 'atividade concluída', r.txt);
+    await setDiario('ativ', r.id, { sit: 'concluida', fim: tFim, dia_fim: dia, txt: fd, feito_conf: 1, ...(mover ? { destinos: ds } : {}) }, 'atividade concluída', fd);
     if (mover) for (const [t, v] of Object.entries(ds)) { const s = todasSalas().find(x => x.codigo === v || x.id === v), onde = s ? s.id : v;
       for (const it of ativos(itensDoEquip(t))) if (est(it.id).onde !== onde) await setEstado(it.id, { onde }, 'onde', `${s ? rotuloSala(s) : v} (atividade mover)`); }
     await aoConcluir(diReg()[r.id]); toast(mover ? `Concluída – "onde está" atualizado (${Object.keys(ds).length} equipamento(s))` : 'Atividade concluída'); volta(); };
   modal(h('div', { class: 'ficha', id: 'formConcluir', 'data-atid': r.id, 'data-dia': dia }, h('h2', {}, `✔ Concluir · ${atRot(r)}`),
     h('p', { class: 'sub' }, [atSobre(r), atQuem(r), atSit(r)].filter(Boolean).join(' · ')),
+    h('label', { class: 'full' }, doPlano ? 'O que foi feito de fato (a frase do plano é só o ponto de partida)' : 'O que foi feito de fato', feito),
+    doPlano ? h('label', { class: 'chk full', id: 'atFeitoConfL' }, confFeito, ` confirmo: foi feito o que estava planejado ("${r.txt_plano}")`) : null,
     h('label', {}, outroDia ? `Fim (${diBr(dia)})` : 'Fim', fim), fFim.el,
     mover ? h('div', { id: 'atDestinos' }, h('b', {}, 'Destino de cada equipamento (atualiza o "onde está" dos volumes)'), r.tags.map((t, k) => h('div', { class: 'di-l', 'data-atdestl': t }, h('b', {}, t), dest[k]))) : null,
     salasDl(),
@@ -3264,18 +3503,18 @@ function formOcorrencia(r, opt = {}) {
   const novo = !r, id = r ? r.id : diId('ocor'), dia = r ? r.dia : (opt.dia || isoDia()), outroDia = dia !== isoDia(), volta = opt.depois || (() => modal(telaDiario()));
   const cat = h('select', { id: 'ocCat' }, OC_CAT.map(([v, t]) => h('option', { value: v, selected: v === ((r && r.cat) || opt.cat || 'outro') }, t)));
   const hora = h('input', { type: 'time', id: 'ocHora', value: r ? diHora(r.visto || r.ts) : (outroDia ? '' : diHora(Date.now())) });
-  const sala = h('input', { type: 'text', id: 'ocSala', list: 'dlSalas', maxlength: 60, placeholder: 'sala', autocomplete: 'off', value: (r && r.sala) || '' });
+  const lc = campoLocal('ocSala', (r && r.sala) || '', (r && r.sala_det) || ''), sala = lc.inp;
   const tag = h('input', { type: 'text', id: 'ocTag', list: 'dlTags', maxlength: 60, placeholder: 'equipamento (opcional)', autocomplete: 'off', value: (r && r.tag) || '' });
   const txt = h('textarea', { id: 'ocTxt', rows: 3, maxlength: 800, placeholder: `descreva o que foi visto, sem recomendar – ${DITAR}` }, (r && r.txt) || '');
   const nota = h('input', { type: 'checkbox', id: 'ocNota', checked: !!(r && r.nota_gestor) }), interno = h('input', { type: 'checkbox', id: 'ocInterno', checked: !!(r && r.interno) });
-  const fts = blocoFotos(id, '', 4, 'Fotos (opcionais, até 4)');
+  const fts = blocoFotos(id, '', 0, 'Fotos (opcionais)');
   modal(h('form', { class: 'ficha', id: 'formOcor', 'data-dia': dia, 'data-ocid': id, onsubmit: async ev => { ev.preventDefault();
     if (!txt.value.trim()) { toast('Descreva o que foi visto'); txt.focus(); return; } if (!sala.value.trim()) { toast('Informe onde (a sala)'); sala.focus(); return; }
     if (outroDia && !hora.value) { toast('Informe a hora em que foi visto'); hora.focus(); return; }
-    const v = { cat: cat.value, visto: diTsDia(hora.value, dia) || (r ? r.visto : Date.now()), sala: sala.value.trim(), tag: tagOk(tag.value) || tag.value.trim(), txt: txt.value.trim(), nota_gestor: nota.checked ? 1 : 0, interno: interno.checked ? 1 : 0, dia, apagado: 0, ...(r ? {} : { sit: 'aberta' }) };
+    const v = { cat: cat.value, visto: r && r.visto && hora.value === diHora(r.visto) ? r.visto : diTsDia(hora.value, dia) || (r ? r.visto : Date.now()), ...lc.valor(), tag: tagOk(tag.value) || tag.value.trim(), txt: txt.value.trim(), nota_gestor: nota.checked ? 1 : 0, interno: interno.checked ? 1 : 0, dia, apagado: 0, ...(r ? {} : { sit: 'aberta' }) };
     await setDiario('ocor', id, v, novo ? `ocorrência: ${OC_NOME[v.cat]}` : 'ocorrência editada', v.txt); toast(novo ? 'Ocorrência aberta – fica no Diário até encerrar' : 'Ocorrência alterada'); volta(); } },
     h('h2', {}, `⚠ Ocorrência${outroDia ? ' · ' + diBr(dia) : ''}`),
-    h('div', { class: 'grid' }, h('label', {}, 'Categoria ', cat), h('label', {}, outroDia ? `Visto às (${diBr(dia)})` : 'Visto às', hora), h('label', {}, 'Onde (sala)', sala), h('label', {}, 'Equipamento (opcional)', tag),
+    h('div', { class: 'grid' }, h('label', {}, 'Categoria ', cat), h('label', {}, outroDia ? `Visto às (${diBr(dia)})` : 'Visto às', hora), h('label', { class: 'full' }, 'Onde (sala ou área externa)', lc.el), h('label', {}, 'Equipamento (opcional)', tag),
       h('label', { class: 'full' }, 'O que foi visto', txt)), fts.el,
     h('label', { class: 'chk full' }, nota, ' nota ao gestor (OC-nn) – só marca; nada é enviado'), h('label', { class: 'chk full' }, interno, ' Interno – não vai ao RDA da MD'),
     salasDl(), tagsDl(),
@@ -3385,12 +3624,15 @@ async function receberEscritorio(file, zPronto) {
   for (const m of mantidos) await DB.put('eventos', { ts: Date.now(), tipo: 'sistema', id: m.id, campo: 'mantido o do aparelho', valor: ROT_CAMPO[m.campo], exportado: 1, pc: 1 });
   await DB.put('eventos', { ts: Date.now(), tipo: 'sistema', id: null, campo: 'recebido do escritório', valor: `${file.name} (${aplicados} campos, ${nFotos} fotos, ${nDi} do Diário, ${mantidos.length} mantidos)`, exportado: 1, pc: 1 });
   S.meta.voltas = [...voltas, { id: meta.volta_id, nome: file.name, ts: Date.now(), aplicados, fotos: nFotos, convertidos: nConv, mantidos: mantidos.length }]; await DB.put('meta', S.meta.voltas, 'voltas');
+  // ciclo 22b (item 15): o escritório tem dados oficiais mais novos que os deste aparelho → avisa "importe o pacote de dados de dd/mm" (até importar)
+  if (meta.seed && S.seed.versao && String(meta.seed) > String(S.seed.versao)) { S.meta.dadosNovos = String(meta.seed); await DB.put('meta', S.meta.dadosNovos, 'dadosNovos'); }
   await carregar(); render();
   const r = { aplicados, fotos: nFotos, convertidos: nConv, diario: nDi, mantidos, sem: [...new Set(sem)] }; window.__VOLTA__ = r;
   modal(h('div', { class: 'ficha', id: 'voltaResumo' }, h('h2', {}, 'Recebido do escritório'),
     h('p', { id: 'voltaTxt' }, `${aplicados} registro(s) atualizado(s) · ${nFotos} foto(s) · ${nConv} item(ns) da Preparação convertido(s) para o Diário · ${nDi} registro(s) do Diário (presenças, pessoas, fatos).`),
     mantidos.length ? h('div', { id: 'voltaMantidos' }, h('b', {}, `Mantido o do aparelho (${mantidos.length}):`), h('ul', {}, ...mantidos.map(m => h('li', {}, m.txt)))) : null,
     r.sem.length ? h('p', { class: 'sub' }, `Não existem nos dados deste aparelho (importe o pacote de dados novo): ${r.sem.join(', ')}`) : null,
+    avisoDadosVelhos('voltaDadosVelhos'),
     h('p', { class: 'sub' }, 'Isto não conta como alteração a fechar.'), h('div', { class: 'acts' }, h('button', { type: 'button', class: 'primary', id: 'btnVoltaOk', onclick: fecharModal }, 'Fechar'))));
   return r;
 }
@@ -3479,7 +3721,7 @@ function pedirConferente(motivo) {
 }
 // atalho para os testes: abre a edição de forma de uma sala (o mesmo que ficha da sala → "Editar forma")
 function editarForma(id) { const s = salasDe(S.planta).find(x => x.id === id); if (!s) return false; S.edit = true; S.draw = null; S.edModo = 'vertices'; S.edTmp = { sala: s, poly: s.poly.map(p => [...p]) }; render(); return true; }
-window.__APP__ = { formAtividade, formConcluir, formOcorrencia, formEncerrar, formGrupo, salvarGrupo, gruposSalvos, gruposAuto, gruposDaTag, grupoPorId, marcarRecorrente, modelosDoDia, atAndamento, atVelha, ocAberta, diasEntre, secAtividades, secOcorrencias, prepAnd, renderPainel, telaEquip, addFoto, nomearEquipe, telaRevisao, abrirRevisao, secPresenca, lancarPres, completarNome, faltaResolver, pendenciasPacote, diaFechado, lancadaDepois, FORMATO_DIARIO, DI_FATO_NOVOS, c20, encDe, porDistancia, centroSala, foraDaTroca, antesDeFechar, extraGaleria, caixaPredio, celular, fit, entrarPlanta, idAtual, formFato, partesFaltam, prepComs, conferirTodos, setDiario, diLista, abrirDiario, alternarDestaque, snTxt, setSN, snVerif, snNorm, telaSN, SN_TXT, toggleEtapa, marcarFora, apagarFoto, apagarComConfirmacao, loteFora, volumesKanban, kbModelo, kbPos, horasEtapas, S, NAV, est, proxima, montarPacote, DB, salasDe, distSeg, pxPorMetro, editarForma, abrirSala, salaPorId, abrirEquip, ondeEsta, encerrarVistoria, tique, nomeArq, nomeFoto, importarSeed, receberEscritorio, entrarEspelho, espelho,
+window.__APP__ = { formPlanejar, chegouPlano, naoVeioPlano, remarcarPlano, execPlano, planDoDia, planos, planX, fotosDoDia, telaOqueFeito, sairam, precisaOque, formPessoa, juntarPres, rotSala, areasExternas, QUEM_CONF, dadosVelhos, formAtividade, formConcluir, formOcorrencia, formEncerrar, formGrupo, salvarGrupo, gruposSalvos, gruposAuto, gruposDaTag, grupoPorId, marcarRecorrente, modelosDoDia, atAndamento, atVelha, ocAberta, diasEntre, secAtividades, secOcorrencias, prepAnd, renderPainel, telaEquip, addFoto, nomearEquipe, telaRevisao, abrirRevisao, secPresenca, lancarPres, completarNome, faltaResolver, pendenciasPacote, diaFechado, lancadaDepois, FORMATO_DIARIO, DI_FATO_NOVOS, c20, encDe, porDistancia, centroSala, foraDaTroca, antesDeFechar, extraGaleria, caixaPredio, celular, fit, entrarPlanta, idAtual, formFato, partesFaltam, prepComs, conferirTodos, setDiario, diLista, abrirDiario, alternarDestaque, snTxt, setSN, snVerif, snNorm, telaSN, SN_TXT, toggleEtapa, marcarFora, apagarFoto, apagarComConfirmacao, loteFora, volumesKanban, kbModelo, kbPos, horasEtapas, S, NAV, est, proxima, montarPacote, DB, salasDe, distSeg, pxPorMetro, editarForma, abrirSala, salaPorId, abrirEquip, ondeEsta, encerrarVistoria, tique, nomeArq, nomeFoto, importarSeed, receberEscritorio, entrarEspelho, espelho,
   oficialDe, mostrarQR, entrouSala, diferenca, etAtual, crPend, setCrated, crateTodos, entregarAparelho, restaurar, inativo, prepItens, ficha, fecharDia, enviarPacote, anexarRecebidas, telaRecebidas, dataExif, estadoBateria, prepFotos, unificarPrep, gerarDeNovo, telaAbertura, telaCalibrar, fotosDaSala, addFotoSala, editarFoto, compartilhar, lembretes, isoLocal, qrSvg };
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => { });
 iniciar();
