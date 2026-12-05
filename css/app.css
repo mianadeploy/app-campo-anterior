@@ -470,3 +470,15 @@ body.espelho label:has(#inRestaurar),body.espelho label:has(#inImportar){display
 .plan-form{flex-wrap:wrap}.plan-form>*{max-width:100%}.di-hoje{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px;border:1px dashed #1565c0;border-radius:8px}
 .at-quem{margin:6px 0}.fotos-dia figure figcaption{font-size:11px;max-width:140px;white-space:normal}
 .rev-texto textarea{width:100%;box-sizing:border-box}
+
+/* ciclo 22d (itens 7 e 8): linha compacta por volume / unidade de movimentação; caixas; conclusão de atividade com etapa */
+.um-l{display:flex;gap:6px;align-items:center;padding:7px 10px;border-top:1px solid var(--line);background:#fff;flex-wrap:wrap}
+.um-l.on{background:#f4f7fb}.um-l.um-sub{padding-left:26px;background:#fafbfd}
+.um-t{flex:1 1 180px;min-width:0;cursor:pointer}.um-t b{font-weight:600}
+.um-et{font-size:11px;padding:2px 7px}.um-cx{background:#e6f3f3;color:#0b5f5f}.um-desm{background:#f1e9f7;color:#5b2a7a}
+.um-prox{white-space:nowrap}.um-ok{color:var(--ok);font-size:13px;font-weight:600}
+.um-foto,.um-nota,.um-exp{min-width:36px;min-height:36px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
+.um-det{padding:0 0 6px 12px;background:#f4f7fb}.um-det .it{border-top:0}
+.um-sec{border:1px solid var(--line);border-radius:8px;padding:6px 10px;margin:8px 0}.um-lista{display:flex;flex-wrap:wrap;gap:4px;margin:6px 0}
+.um-notas{font-size:13px;color:#30302e;margin:4px 0}.at-etapa{border:1px solid var(--line);border-radius:8px;padding:6px 10px;margin:8px 0}
+.aviso-pula{color:#8a4b00;font-weight:600}.etapas.um-anda .mini{white-space:nowrap}

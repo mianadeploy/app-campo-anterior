@@ -2,14 +2,15 @@
 // (tools/dashboard.py embute este arquivo no HTML do painel). Código genérico: não cita projeto, cliente nem local.
 //
 // Colunas = as atividades, na ordem das etapas, com o Crated como coluna própria antes do embarque:
-//   0 A conferir · 1 Conferido · 2 Preparado · 3 Desceu · 4 Na doca · 5 Crated · 6 Embarcado
+//   0 A conferir · 1 Conferido · 2 Preparado · 3 Mov. vertical · 4 Na doca · 5 Crated · 6 Embarcado
+//   (ciclo 22d, item 6: a etapa 3 chamava "Desceu"; só o rótulo mudou – a chave interna e o histórico continuam "Desceu")
 // Volume (v): { id, tag, equip, lote, nivel, sala, vol, xy:[x,y], caixa, c:[5 etapas], elev, cr:'S'|'NA'|'', esc:'ativo'|'fora'|'diverg',
 //               motivo, reg (tem algum registro), t:[hora de cada etapa, ms], q:[quem], cr_t, cr_q, foto (chave da miniatura), nf, onde, aloc }
 // Posição do volume = a última atividade feita em sequência (etapa que não se aplica é pulada: "Desceu" para quem não usa o elevador,
 // "Crated" para quem está com "não se aplica"). Cartão = equipamento; fica na coluna da ETAPA EM ANDAMENTO (ciclo 11b – ver kbColuna).
-export const KB_COLS = ['A conferir', 'Conferido', 'Preparado', 'Desceu', 'Na doca', 'Crated', 'Embarcado'];
+export const KB_COLS = ['A conferir', 'Conferido', 'Preparado', 'Mov. vertical', 'Na doca', 'Crated', 'Embarcado'];
 // o que o nº de volumes por etapa quer dizer no alto de cada coluna (bate com o total do resumo)
-export const KB_FEITO = ['ainda a conferir', 'conferidos', 'preparados', 'desceram', 'na doca', 'crated', 'embarcados'];
+export const KB_FEITO = ['ainda a conferir', 'conferidos', 'preparados', 'mov. vertical', 'na doca', 'crated', 'embarcados'];
 export const KB_COR = ['#d3d6dc', '#a9cdf6', '#2a78d6', '#7b3fa0', '#f0a030', '#0e8f8f', '#0ca30c'];
 const kbFeito = (v, j) => (j === 5 ? v.cr === 'S' : j === 6 ? !!v.c[4] : !!v.c[j - 1]);
 const kbAplica = (v, j) => !(j === 3 && !v.elev) && !(j === 5 && v.cr === 'NA');
