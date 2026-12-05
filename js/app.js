@@ -4,7 +4,7 @@ import { makeZip, readZip } from './zip.js';
 import { qrSvg } from './qr.js';
 import { KB_COLS, KB_CSS, kbModelo, kbHtml, kbPos } from './kanban.js';
 
-export const APP_VERSION = '1.16.0';
+export const APP_VERSION = '1.16.1';
 const DITAR = 'use o microfone do teclado para ditar';
 const ACEITA_PACOTE = '.zip,.json,application/zip,application/x-zip-compressed,application/json,application/octet-stream';
 const ETAPAS = ['Conferido', 'Preparado', 'Desceu', 'Na doca', 'Embarcado'];
@@ -398,7 +398,7 @@ function snVerif(tag) {
   return !p ? 'av' : ch.includes(p) ? 'ok' : e.sn_tipo === 'varios' ? 'nb' : 'div';
 }
 const snPend = k => k === 'av' || k === 'div' || k === 'sem' || k === 'nb';
-const snBusca = tag => { const e = eqDe(tag) || {}; return `${e.sn_doc || ''} ${snReg(tag).sn || ''}`.toLowerCase(); };
+const snBusca = tag => { const e = eqDe(tag) || {}; return `${e.sn_doc || ''} ${snReg(tag).sn || ''} ${(e.cod_vend || []).join(' ')}`.toLowerCase(); };   // v1.16.1: a busca acha também o código do vendedor (etiqueta)
 const snCasa = (tag, t) => { const b = snBusca(tag), n = t.replace(/[^0-9a-z]/g, ''); return !!b.trim() && (b.includes(t) || (n.length > 2 && b.replace(/[^0-9a-z]/g, '').includes(n))); };
 async function setSN(tag, valor) {
   podeRegistrar();
@@ -1953,6 +1953,7 @@ function telaEquip() {
         saidaParcial(e.its) ? h('span', { class: 'tag-parcial', 'data-parcial': e.tag }, saidaParcial(e.its)) : null,
         e.nd ? h('span', { class: 'tag-div' }, `⚠ ${e.nd}`) : null,
         snVerif(e.tag) ? h('span', { class: 'eq-sn', 'data-eqsn': e.tag }, h('small', {}, `S/N ${(eqDe(e.tag) || {}).sn_doc || 'não consta nos documentos'}`), h('span', { class: 'snv ' + snVerif(e.tag) }, snTxt(e.tag))) : null,
+        ((eqDe(e.tag) || {}).cod_vend || []).length ? h('span', { class: 'eq-cv', 'data-codvend': e.tag }, h('small', {}, `cód. vendedor ${eqDe(e.tag).cod_vend.join(', ')}`)) : null,   // v1.16.1: etiqueta do vendedor
         h('span', { class: 'eq-salas' }, e.loc.map(g => h('span', { class: 'chipsala' }, `${g.rot}${e.loc.length > 1 ? ' ×' + g.n : ''}`)))));
     }
   };
