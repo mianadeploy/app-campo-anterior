@@ -3,8 +3,9 @@ import * as DB from './db.js';
 import { makeZip, readZip } from './zip.js';
 import { qrSvg } from './qr.js';
 import { KB_COLS, KB_CSS, kbModelo, kbHtml, kbPos } from './kanban.js';
+import { hashReg, textoEq } from './equaliza.js';
 
-export const APP_VERSION = '1.17.0';
+export const APP_VERSION = '1.18.0';
 const DITAR = 'use o microfone do teclado para ditar';
 const ACEITA_PACOTE = '.zip,.json,application/zip,application/x-zip-compressed,application/json,application/octet-stream';
 const ETAPAS = ['Conferido', 'Preparado', 'Desceu', 'Na doca', 'Embarcado'];   // CHAVES das etapas (campo dos eventos): não mudam
@@ -114,12 +115,33 @@ function oficialDe(s) {
 const nomeMarca = s => s.nome || s.codigo || s.id;
 async function proxSeq(chave) { const n = ((await DB.get('meta', chave)) || 0) + 1; await DB.put('meta', n, chave); return n; }
 const idAtual = () => (S.meta.vistoria && S.meta.vistoria.abriu ? S.meta.vistoria.sala : null);
-async function entrouSala(s) {
+// ciclo 22e (item 2): chave "Inspeção predial". Ligada (padrão; volta a ligada a cada Cheguei): como acima. Desligada: abrir a sala é CONSULTA – sem
+// janela nova, sem QR, sem evento; ação feita na sala (foto, conferir, etapa, item novo, transferência) continua com a sala e abre a janela pela regra
+// "da 1ª à última ação" (evento "vistoria" sem modo "inspecao"). "📺 Mostrar QR" na sala abre a janela de inspeção na hora, mesmo desligada.
+// A regra "inspecionada = ≥1 foto da sala" não muda. A troca vira evento "sistema" (o fechamento lista os períodos desligada).
+const inspLigada = () => S.meta.inspPredial !== 0;
+async function setInspecao(on, porque = '') {
   if (espelho()) return;
-  const agora = Date.now(), o = oficialDe(s);
+  on = on ? 1 : 0; if ((inspLigada() ? 1 : 0) === on) return;
+  S.meta.inspPredial = on; await DB.put('meta', on, 'inspPredial');
+  await log('sistema', null, 'inspeção predial', on ? 'ligada' : 'desligada', porque ? { motivo: porque } : {});
+  const v = S.meta.vistoria, s = S.painel;
+  if (v && v.abriu && (!!v.insp !== !!on) && s && v.sala === oficialDe(s).id) await entrouSala(s);   // a sala aberta passa ao modo novo (ligada: janela + QR)
+  else if (v && v.insp && !on) await encerrarVistoria();
+  renderStatus();
+}
+async function alternarInspecao() {
+  const on = !inspLigada();
+  if (!on && !confirm('Desligar a inspeção predial?\n\nAbrir uma sala vira consulta: sem janela nova e sem tela de QR. Foto, conferência, etapa ou item novo na sala continuam registrados com a sala.\n\nVolta a ligada no próximo "Cheguei".')) return;
+  await setInspecao(on); toast(on ? '🔎 Inspeção predial ligada: abrir a sala abre janela e mostra o QR' : '👁 Inspeção predial desligada: abrir a sala é só consulta');
+}
+async function entrouSala(s, forcaInsp) {
+  if (espelho()) return;
+  const agora = Date.now(), o = oficialDe(s), insp = forcaInsp || inspLigada();
   if (S.meta.vistoria) await encerrarVistoria(agora);
-  S.meta.vistoria = { sala: o.id, rot: codSala(o), abriu: agora, ini: agora, ult: null, n: 0, fora: null, insp: 1, seq: await proxSeq('inspSeq'), telas: [],
-    ...(o !== s ? { marcacao: nomeMarca(s), marca_id: s.id } : {}) };
+  S.meta.vistoria = insp ? { sala: o.id, rot: codSala(o), abriu: agora, ini: agora, ult: null, n: 0, fora: null, insp: 1, seq: await proxSeq('inspSeq'), telas: [],
+    ...(o !== s ? { marcacao: nomeMarca(s), marca_id: s.id } : {}) }
+    : { sala: o.id, rot: codSala(o), abriu: agora, ini: null, ult: null, n: 0, fora: null, consulta: 1, ...(o !== s ? { marcacao: nomeMarca(s), marca_id: s.id } : {}) };
   await DB.put('meta', S.meta.vistoria, 'vistoria');
   if (S.painel && S.painel.id === s.id && !window.__SEM_QR__) telaAbertura(s);  // a janela acabou de abrir (os testes antigos desligam a exibição automática)
   S.meta.recentes = [o.id, ...(S.meta.recentes || []).filter(x => x !== o.id)].slice(0, 8); await DB.put('meta', S.meta.recentes, 'recentes');
@@ -128,6 +150,7 @@ async function entrouSala(s) {
 async function encerrarVistoria(saiu = Date.now()) {
   const v = S.meta.vistoria; if (!v) return;
   S.meta.vistoria = null; await DB.put('meta', null, 'vistoria');
+  if (v.consulta && !v.ini) { renderStatus(); return; }   // ciclo 22e: consulta sem ação (chave desligada) não grava nada
   // com ações: evento "fim" no horário da última ação (janela = ini → fim); sem ações: só a visita.
   // Inspeção: a janela vai da abertura do painel até a saída da sala, com ou sem ação.
   const t = v.insp ? saiu : (v.ult || saiu);
@@ -144,7 +167,7 @@ function acaoNaSala(ts) {
 // janela aberta pela regra antiga (até a v1.5.0, modo inspeção desligado: "só ação conta") que ficou no aparelho: fecha como
 // fechava antes, no horário da última ação – nenhuma janela antiga se perde. Daqui em diante todas nascem pela regra nova.
 async function migrarJanelaAntiga() {
-  const v = S.meta.vistoria; if (!v || !v.abriu || v.insp) return;
+  const v = S.meta.vistoria; if (!v || !v.abriu || v.insp || v.consulta) return;   // ciclo 22e: a consulta (chave desligada) não é janela antiga
   await encerrarVistoria(v.fora || v.ult || v.abriu);
   try { localStorage.removeItem('appcampo.insp'); } catch { /* sem armazenamento */ }
 }
@@ -156,7 +179,7 @@ function renderTopo() {
 async function mostrarQR(s) {
   if (espelho()) return;
   const v = S.meta.vistoria;
-  if (!v || v.sala !== oficialDe(s).id) await entrouSala(s);
+  if (!v || v.sala !== oficialDe(s).id || !v.insp) await entrouSala(s, true);   // ciclo 22e: com a chave desligada, o QR abre a janela de inspeção na hora
   if (!$('#abertura')) telaAbertura(s);
 }
 function abrirMenu() {
@@ -164,7 +187,8 @@ function abrirMenu() {
   modal(h('div', { class: 'ficha', id: 'menu' }, h('h2', {}, 'Menu'),
     h('div', { class: 'menu-ops' },
       h('button', { id: 'mnCalibrar', onclick: () => { fecharModal(); setTimeout(telaCalibrar, 150); } }, '🕒 Calibrar relógio (fotógrafo)'),
-      s && v && v.sala === oficialDe(s).id ? h('button', { id: 'mnAbertura', onclick: () => { fecharModal(); setTimeout(() => telaAbertura(s), 150); } }, `📺 Mostrar QR de ${codSala(oficialDe(s))}`) : null,
+      s && v && v.sala === oficialDe(s).id ? h('button', { id: 'mnAbertura', onclick: () => { fecharModal(); setTimeout(() => mostrarQR(s), 150); } }, `📺 Mostrar QR de ${codSala(oficialDe(s))}`) : null,
+      h('button', { id: 'mnInsp', onclick: () => { fecharModal(); setTimeout(alternarInspecao, 150); } }, inspLigada() ? '👁 Desligar a inspeção predial (só consultar salas)' : '🔎 Ligar a inspeção predial'),
       h('button', { id: 'mnEntregar', onclick: () => { fecharModal(); setTimeout(entregarAparelho, 150); } }, '📲 Entregar este aparelho')),
     h('p', { class: 'sub' }, 'Calibrar relógio: o fotógrafo fotografa essa tela no início do dia; a foto dá o desvio do relógio da câmera.'),
     h('p', { class: 'sub', id: 'mnAparelho' }, `Aparelho: ${S.meta.aparelho.nome} · ${inativo() ? 'INATIVO (os dados estão em outro aparelho)' : 'ativo'}. Entregar: para passar o trabalho a outro aparelho (um em uso por vez).`),
@@ -435,7 +459,7 @@ async function carregar() {
   S.estado = new Map((await DB.all('estado')).map(e => [e.id, e]));
   S.meta.unidades = (await DB.get('meta', 'unidades')) || {}; S.unVer = (S.unVer || 0) + 1; await migrarCaixasProvisorias();   // ciclo 22d
   S.salasEd = await DB.all('salas');
-  for (const k of ['pendentes', 'ultimoFechamento', 'ultFech', 'ftSeq', 'novoSeq', 'conferente', 'vistoria', 'pendDesde', 'recentes', 'shareRecusado', 'lembDrive', 'apelidosPC', 'voltas', 'dadosNovos']) S.meta[k] = await DB.get('meta', k);
+  for (const k of ['pendentes', 'ultimoFechamento', 'ultFech', 'ftSeq', 'novoSeq', 'conferente', 'vistoria', 'pendDesde', 'recentes', 'shareRecusado', 'lembDrive', 'apelidosPC', 'voltas', 'dadosNovos', 'inspPredial']) S.meta[k] = await DB.get('meta', k);
   await unificarPrep();   // v1.7.0: item da Preparação feito à mão que chegou no pacote de dados com o mesmo nome
   // nome da sala no Schedule (ex.: DOCA) ↔ sala da planta: "Onde está agora" pode guardar um ou outro
   S.alias = {}; S.aliasInv = {};
@@ -495,6 +519,47 @@ async function importarSeed(seed, imagens = {}) {
   for (const [nv, blob] of Object.entries(imagens)) await DB.put('arquivos', blob, 'planta_' + nv);
   await log('sistema', null, 'seed', seed.versao);
 }
+// ciclo 22e (equalização no celular): antes de trocar o pacote de dados, o que o aparelho tem e o escritório ainda não recebeu (registro não
+// enviado) ou que não casa com o pacote novo (volume / unidade com registro aqui que não existe nele; unidade mudada aqui depois da do pacote).
+// Havendo algo: lista e pergunta; o padrão é NÃO importar (feche o dia e envie o pacote antes). Importar mesmo assim vira evento "sistema".
+const ROT_DI_K = { ativ: 'Atividade', pres: 'Presença', ocor: 'Ocorrência', ponto: 'Ponto (Cheguei / Saí)', pessoa: 'Cadastro de pessoa', clima: 'Clima', dest: 'Foto destaque', pend: 'Pendência', prox: 'Próximo passo', planx: 'Plano do dia', grupo: 'Grupo', ativmod: 'Atividade recorrente' };
+const rotDiK = (k, r) => (k === 'fato' ? ((DI_FATO[(r || {}).tipo] || [])[1] || 'Fato') : ROT_DI_K[k] || (k ? `Diário – ${k}` : 'Diário'));
+async function pendentesParaDados(seed) {
+  const evs = (await DB.all('eventos')).filter(e => !e.exportado && e.tipo !== 'sistema'), fotos = (await DB.all('fotos')).filter(f => !f.exportado && !f.desc);
+  const ids = new Set([...(seed.itens || []).map(i => i.id), ...(seed.unidades || []).flatMap(u => [u.id, ...(u.alias || [])])]);
+  for (const u of Object.values(unLocal())) if (u && u.id) ids.add(u.id);
+  for (const n of await DB.all('novos')) if (n && n.id) ids.add(n.id);   // item novo criado no aparelho: não é do pacote, mas não some
+  const fora = [...S.estado.values()].filter(e => e && e.ts && !String(e.id).includes(':') && !ids.has(e.id)).map(e => e.id);   // SALA:… é a sala, não volume
+  const doPac = new Map(); for (const u of seed.unidades || []) for (const k of [u.id, ...(u.alias || [])]) doPac.set(k, u);
+  const unDiv = Object.values(unLocal()).filter(u => u && u.id && doPac.has(u.id) && (u.ts || 0) > (doPac.get(u.id).ts || 0)).map(u => u.id);
+  const L = [];
+  // ciclo 22e: registro do Diário (atividade, presença, ocorrência, anotação, ponto…) alterado e não enviado – um por registro, pelo tipo
+  const evDi = evs.filter(e => e.tipo === 'diario'), evOut = evs.filter(e => e.tipo !== 'diario');
+  if (evDi.length) { const reg = diReg(), ids = [...new Set(evDi.map(e => e.id))], por = {};
+    for (const id of ids) { const r = reg[id] || {}, k = r.k || (evDi.find(e => e.id === id) || {}).k || ''; const rot = rotDiK(k, r); por[rot] = (por[rot] || 0) + 1; }
+    L.push(`${ids.length} registro(s) do Diário não enviado(s) ao escritório: ` + Object.entries(por).map(([k, n]) => `${k} (${n})`).join('; ')); }
+  if (evOut.length) { const por = {}; for (const e of evOut) { const k = `${e.tipo} ${e.id || ''}`.trim(); por[k] = (por[k] || 0) + 1; }
+    L.push(`${evOut.length} registro(s) de volume / sala não enviado(s) ao escritório: ` + Object.entries(por).slice(0, 12).map(([k, n]) => (n > 1 ? `${k} (${n})` : k)).join('; ') + (Object.keys(por).length > 12 ? '…' : '')); }
+  if (fotos.length) L.push(`${fotos.length} foto(s) não enviada(s)`);
+  if (fora.length) L.push(`${fora.length} volume(s) / unidade(s) com registro neste aparelho que não existem no pacote novo: ${fora.slice(0, 12).join(', ')}${fora.length > 12 ? '…' : ''}`);
+  if (unDiv.length) L.push(`${unDiv.length} unidade(s) mudada(s) neste aparelho depois da versão do pacote: ${unDiv.slice(0, 12).join(', ')}${unDiv.length > 12 ? '…' : ''}`);
+  return L;
+}
+function podeImportarDados(seed) {
+  return pendentesParaDados(seed).then(L => {
+    window.__ANTES_DADOS__ = L; if (!L.length) return true;
+    return new Promise(res => {
+      const fim = async v => { fecharModal(); if (v) await log('sistema', null, 'pacote de dados importado com registros não enviados', `${seed.versao}: ${L.join(' | ').slice(0, 400)}`); res(v); };
+      modal(h('div', { class: 'ficha', id: 'antesDados' }, h('h2', {}, '⚠ Antes de importar o pacote de dados'),
+        h('p', {}, `Este aparelho tem o que o escritório ainda não recebeu ou que não casa com o pacote ${seed.versao}:`),
+        h('ul', { id: 'antesDadosLista' }, ...L.map(t => h('li', {}, t))),
+        h('p', { class: 'sub' }, 'O certo é fechar o dia e enviar o pacote antes; o escritório gera o pacote de dados novo já com isso. Nada se apaga ao importar, mas o que não existir no pacote novo deixa de aparecer.'),
+        h('div', { class: 'acts' }, h('button', { type: 'button', id: 'btnDadosMesmoAssim', onclick: () => fim(true) }, 'Importar mesmo assim'),
+          h('button', { type: 'button', class: 'primary', id: 'btnDadosNao', onclick: () => fim(false) }, 'Não importar'))));
+      const b = $('#btnDadosNao'); if (b) b.focus();
+    });
+  });
+}
 async function importarArquivo(file) {
   if (file.name.toLowerCase().endsWith('.json')) {
     await importarSeed(JSON.parse(await file.text()));
@@ -505,6 +570,7 @@ async function importarArquivo(file) {
     if (tipoPacote(z) === 'volta') { if (!S.seed) throw new Error('Este é um pacote de volta do escritório. Carregue primeiro o pacote de dados.'); toast('Há atualização do escritório neste arquivo'); return receberEscritorio(file, z); }
     if (!z['seed.json']) throw new Error('O ZIP não tem seed.json');
     const seed = JSON.parse(new TextDecoder().decode(z['seed.json']));
+    if (S.seed && c22e('dados') && !(await podeImportarDados(seed))) return 'cancelado';   // ciclo 22e: registro não enviado ou divergente → pergunta; padrão = não importar
     const imgs = {};
     for (const nv of Object.keys(seed.plantas)) {
       const k = Object.keys(z).find(n => n.endsWith(`plantas/${nv}.jpg`)); if (k) imgs[nv] = new Blob([z[k]], { type: 'image/jpeg' });
@@ -522,10 +588,12 @@ function renderStatus() {
   const velho = !u || (Date.now() - u) > 24 * 3600e3;
   el.innerHTML = '';
   el.append(...[S.seed ? h('span', { class: 'pill dados', id: 'pillDados', title: 'Versão do pacote de dados' }, `dados ${S.seed.versao}`) : null,
+            S.seed && !espelho() ? h('button', { type: 'button', class: 'pill insp ' + (inspLigada() ? 'on' : 'off'), id: 'pillInsp', 'aria-pressed': String(inspLigada()), title: 'Inspeção predial: toque para ligar / desligar', onclick: alternarInspecao },
+              inspLigada() ? '🔎 Inspeção' : '👁 Consulta') : null,
             h('span', { class: 'pill' + (p ? ' warn' : ''), id: 'pillPend' }, `${p} alteração(ões) a fechar`),
             h('span', { class: 'pill hide-sm' + (velho && p ? ' bad' : '') }, u ? `Último fechamento ${fmtD(u)}` : 'Nunca fechado'),
             idAtual() ? h('span', { class: 'pill vist', id: 'pillSala', title: 'Sala em que o app considera que você está' },
-              `📷 ${S.meta.vistoria.rot || S.meta.vistoria.sala}${S.meta.vistoria.marcacao ? ' · ' + S.meta.vistoria.marcacao : ''} · ${Math.max(0, Math.round((Date.now() - S.meta.vistoria.abriu) / 60e3))} min`) : null].filter(Boolean));
+              `${S.meta.vistoria.consulta && !S.meta.vistoria.ini ? '👁' : '📷'} ${S.meta.vistoria.rot || S.meta.vistoria.sala}${S.meta.vistoria.marcacao ? ' · ' + S.meta.vistoria.marcacao : ''} · ${Math.max(0, Math.round((Date.now() - S.meta.vistoria.abriu) / 60e3))} min`) : null].filter(Boolean));
   renderTopo();
   const fx = $('#faixaDemo'); if (fx) fx.hidden = !(S.seed && S.seed.demo); document.body.classList.toggle('demo', !!(S.seed && S.seed.demo));
   const fi = $('#faixaInativo'); if (fi) fi.hidden = !inativo(); document.body.classList.toggle('inativo', inativo());
@@ -2096,6 +2164,12 @@ function telaQuadro() {
 // notas): no mesmo "estado" dos volumes.
 // Comportamentos novos de tela: nos testes antigos (window.__TEST__) ficam desligados, a não ser que o teste peça (window.__C22D__ = { vol, etapa, unid }).
 const c22 = k => !window.__TEST__ || !!(window.__C22D__ && window.__C22D__[k]);
+// ciclo 22e: idem para a pergunta da chuva no "Saí" e o aviso antes de importar pacote de dados (window.__C22E__ = { chuva, dados })
+// __TEST__ / __TESTE_ANTIGO__ (tests/_util.sem_qr) só desligam os comportamentos do 22e no ambiente de teste (servidor local); no app publicado
+// (qualquer outro endereço) as marcas não valem: a conferência do "Importar pacote de dados", a pergunta da chuva etc. ficam sempre ligadas
+const hostTeste = (h = location.hostname) => /^(localhost|127\.0\.0\.1|\[::1\]|::1)$/.test(String(h || '')) || /\.(localhost|test)$/.test(String(h || ''));
+const c22eEm = (k, host) => !(hostTeste(host) && (window.__TEST__ || window.__TESTE_ANTIGO__)) || !!(window.__C22E__ && window.__C22E__[k]);
+const c22e = k => c22eEm(k, location.hostname);
 const UN_FORA = ['juntada', 'aberta', 'cancelada'];
 const unLocal = () => S.meta.unidades || {};
 function unMapa() {
@@ -2288,10 +2362,12 @@ async function notaUM(it, txt) {
 // ---- telas
 const ET_OPC = [['', 'nenhuma'], ['1', 'Preparado'], ['2', 'Movimentação vertical'], ['3', 'Na doca'], ['cr', 'Crated']];
 const nomeK = k => (k === 'cr' ? 'Crated' : ROT_ETAPAS[k]);
+// ciclo 22e (item 11): o mesmo texto do RDA (tools/rda.py junto_txt)
+const juntoTxt = n => (n === 1 ? '1 volume lançado junto – não observado' : `${n} volumes lançados juntos – não observados`);
 function etapasTxt(it, H) {   // "Conferido 03/12 10:02 · Preparado 04/12 09:15 (lançada junto)"
   const e = est(it.id), t = (H && H.get(it.id)) || [0, 0, 0, 0, 0], quem = k => (e.por || {})[k] || '';
-  const l = [0, 1, 2, 3, 4].filter(k => e.c[k]).map(k => `${ROT_ETAPAS[k]}${t[k] ? ' ' + kbDataApp(t[k]) : ''}${quem(k) ? ' (' + quem(k) + ')' : ''}${(e.orig || {})[k] === 'lancada_junto' ? ' (lançada junto)' : ''}`);
-  if (e.cr === 'S') l.push(`Crated${e.cr_ts ? ' ' + kbDataApp(e.cr_ts) : ''}${(e.orig || {}).cr === 'lancada_junto' ? ' (lançada junto)' : ''}`);
+  const l = [0, 1, 2, 3, 4].filter(k => e.c[k]).map(k => `${ROT_ETAPAS[k]}${t[k] ? ' ' + kbDataApp(t[k]) : ''}${quem(k) ? ' (' + quem(k) + ')' : ''}${(e.orig || {})[k] === 'lancada_junto' ? ' (lançada junto – não observada)' : ''}`);
+  if (e.cr === 'S') l.push(`Crated${e.cr_ts ? ' ' + kbDataApp(e.cr_ts) : ''}${(e.orig || {}).cr === 'lancada_junto' ? ' (lançada junto – não observada)' : ''}`);
   return l.join(' · ') || 'nenhuma etapa registrada';
 }
 const kbDataApp = ts => { const d = new Date(ts); return `${p2(d.getDate())}/${p2(d.getMonth() + 1)} ${p2(d.getHours())}:${p2(d.getMinutes())}`; };
@@ -2438,7 +2514,7 @@ function blocoConcluiEtapa(r) {
       await etapaUM(x.id, k, k === 'cr' ? 'S' : 1, { origem: 'atividade', ativ: r2.id, h_ref: tFim });
     }
     await setDiario('ativ', r2.id, { conclui_etapa: sel.value, conclui_unid: alvo.map(x => x.id), conclui_junto: junto ? 1 : 0 }, 'atividade conclui etapa', `${nomeK(k)}: ${alvo.length}`);
-    return { k, ids: alvo.map(x => x.id), junto };
+    return { k, ids: alvo.map(x => x.id), junto, nJunto: junto ? pul.length : 0 };
   };
   return { el, aplicar, sel };
 }
@@ -2591,7 +2667,8 @@ function telaResumo() {
             if (r === 'pacote') { await DB.clear('salas'); await DB.put('meta', [], 'edHist'); await log('sistema', null, 'salas do pacote', `${S.salasEd.length} edições de sala descartadas`); }
             else await soltarContornosHerdados();
           }
-          await importarArquivo(f); await carregar(); render(); toast('Dados atualizados – estado preservado');
+          if (await importarArquivo(f) === 'cancelado') { toast('Pacote de dados não importado'); return; }
+          await carregar(); render(); toast('Dados atualizados – estado preservado');
         } catch (x) { alert(x.message); } } }))),
     h('h3', {}, 'Configuração'), h('label', {}, 'Conferente: ', nome),
     h('label', { class: 'cfg-ap' }, ' Nome deste aparelho: ', h('input', { id: 'inAparelho', value: S.meta.aparelho.nome, placeholder: 'ex.: Celular, iPad', onchange: async ev => {
@@ -2831,6 +2908,9 @@ export async function montarPacote(completo, sel) {
   const fotosDi = (await DB.all('fotos')).filter(f => f.diario && !f.desc).map(f => ({ id: f.id, nome: nomeFoto(f.nome), diario: f.diario, ...(f.fase ? { fase: f.fase } : {}) }));
   const diario = Object.values(S.meta.diario || {}).filter(r => r && r.id && r.ts).map(r => (['fato', 'ativ', 'ocor'].includes(r.k) ? { ...r, fotos: fotosDi.filter(f => f.diario === r.id).map(({ id, nome, fase }) => (fase ? { id, nome, fase } : { id, nome })) } : r));   // ciclo 21b: fotos de atividade (início / fim) e de ocorrência
   meta.n_diario = diario.filter(r => !r.apagado).length;
+  // ciclo 22e (item 1): equalização – a última volta aplicada aqui e o resumo de cada registro do Diário (id → hash, a mesma conta de tools/equalizacao.py)
+  const vUlt = (S.meta.voltas || []).slice(-1)[0];
+  meta.equalizacao = { volta: vUlt ? { id: vUlt.id, nome: vUlt.nome || '', ts: vUlt.ts || 0 } : null, diario: Object.fromEntries(diario.map(r => [r.id, hashReg(r)])) };
   // ciclo 22d (item 8): unidades de movimentação criadas / mudadas no aparelho (sempre a lista inteira: vale o registro mais recente de cada id)
   const unids = Object.values(unLocal()).filter(u => u && u.id && u.ts); meta.n_unidades = unids.length;
   // ciclo 21a: formato 2 (hora do fato e do lançamento), pendências do fechamento e dias já fechados que receberam correção
@@ -3124,8 +3204,19 @@ function telaDiario() {
   const pts = diHoje('ponto');
   const ponto = async tipo => { const ts = Date.now(); await setDiario('ponto', diId('ponto'), { tipo, hora: ts }, tipo === 'cheguei' ? 'Cheguei' : 'Saí', diHora(ts));
     // v1.11.0 – pessoa fixa: presente por padrão nos dias com Cheguei. Quem foi desmarcado hoje continua desmarcado (o registro do dia já existe).
+    if (tipo === 'cheguei' && !inspLigada()) await setInspecao(1, 'novo dia (Cheguei)');   // ciclo 22e: a chave volta a ligada a cada novo dia
     if (tipo === 'cheguei') for (const p of diLista('pessoa', r => !r.inativa && r.fixa)) { const pid = `pres-${dia}-${p.id}`; if (!diReg()[pid]) await setDiario('pres', pid, { pessoa: p.id, nome: p.nome, empresa: p.empresa || '', funcao: p.funcao || '', equipe: p.equipe ? 1 : 0, n: p.equipe ? (+p.n || 1) : 1, apagado: 0, dia, ent: diHora(ts), auto_fixa: 1 }, 'no site (fixa)', p.nome); }   // ciclo 21a: entrada = a hora do Cheguei
-    toast(`${tipo === 'cheguei' ? 'Chegada' : 'Saída'} registrada às ${diHora(ts)}`); re(); };
+    toast(`${tipo === 'cheguei' ? 'Chegada' : 'Saída'} registrada às ${diHora(ts)}`);
+    // ciclo 22e (item 3): no "Saí", "a chuva parou o trabalho?" ainda sem resposta → pergunta (Sim / Não); "Agora não" deixa sem resposta (RDA: "—")
+    const cl0 = diReg()['clima-' + dia] || {};
+    if (tipo === 'sai' && !cl0.parou && c22e('chuva')) {
+      const resp = async v => { if (v) await setDiario('clima', 'clima-' + dia, { parou: v }, 'clima parou', v); re(); };
+      modal(h('div', { class: 'ficha', id: 'chuvaSai' }, h('h2', {}, '🌧 A chuva parou o trabalho hoje?'),
+        h('p', { class: 'sub' }, 'Vai para o RDA (Condições do dia). Sem resposta, o RDA mostra "—".'),
+        h('div', { class: 'acts' }, h('button', { type: 'button', id: 'btnChuvaDepois', onclick: () => resp('') }, 'Agora não'),
+          h('button', { type: 'button', id: 'btnChuvaN', onclick: () => resp('N') }, 'Não'), h('button', { type: 'button', class: 'primary', id: 'btnChuvaS', onclick: () => resp('S') }, 'Sim'))));
+      return; }
+    re(); };
   const s1 = sec('diPonto', 'Cheguei / Saí',
     h('div', { class: 'di-bts' }, h('button', { type: 'button', class: 'big di-che', id: 'btnCheguei', onclick: () => ponto('cheguei') }, '🟢 Cheguei'), h('button', { type: 'button', class: 'big di-sai', id: 'btnSai', onclick: () => ponto('sai') }, '🔴 Saí')),
     h('div', { class: 'di-lista', id: 'diPontos' }, pts.map(p => h('div', { class: 'di-l', 'data-ponto': p.tipo },
@@ -3221,11 +3312,15 @@ function formFato(tipo, r, pre = '', opt = {}) {
     await setDiario('fato', id, v, novo ? `fato: ${nm}` : `fato editado: ${nm}`, v.txt || v.oque); salvo = true; toast(`${nm} registrado às ${diHora(v.hora)}${outroDia ? ' de ' + diBr(dia) : ''}`); volta();
   } }, h('h2', {}, `${ic} ${nm}${outroDia ? ' · ' + diBr(dia) : ''}`),
     ent ? h('p', { class: 'sub', id: 'fatoEntAviso' }, 'Registro antigo. Entrada e saída de pessoa agora é a Presença (sem foto). Aqui só dá para corrigir o texto.') : null,
+    // ciclo 22e (item 4): para que serve a Anotação (no RDA vai a "Observações do dia", fora da tabela de Atividades)
+    tipo === 'anotacao' ? h('p', { class: 'sub', id: 'fatoAjuda' }, 'Anotação = instrução, decisão ou aviso recebido, sem execução (ex.: "João orientou não responder diretamente ao visitante"). ',
+      'Pedido que vira trabalho é Atividade (ex.: "João pediu fotos do SEZ" → atividade "tirar fotos"); trabalho de terceiro no site também é Atividade.') : null,
     h('div', { class: 'grid' }, h('label', {}, outroDia ? `Hora (${diBr(dia)})` : 'Hora', hora),
       ent ? h('label', {}, 'O quê', oque) : null, ent ? h('label', {}, 'Quem / empresa', quem) : null,
       h('label', { class: 'full' }, ent ? 'Finalidade / observação' : tipo === 'anotacao' ? 'Anotação' : 'O que aconteceu', txt),
       h('label', {}, 'Sala (opcional)', sala), h('label', {}, 'Equipamento (opcional)', tag),
-      h('label', { class: 'chk full', id: 'fatoInternoL' }, interno, ' Interno – não vai ao RDA da MD')),
+      h('label', { class: 'chk full', id: 'fatoInternoL' }, interno, ' Interno – não vai ao RDA da MD'),
+      tipo === 'anotacao' ? h('p', { class: 'sub full', id: 'fatoSugInterno' }, '💡 Instrução comercial do cliente costuma ser interna: marque "Interno".') : null),
     h('datalist', { id: 'dlSalas' }, todasSalas().filter(s => s.tipo !== 'bloco' && s.tipo !== 'marca' && s.codigo && s.codigo !== '?').slice(0, 400).map(s => h('option', { value: s.codigo }, s.nome || ''))),
     h('datalist', { id: 'dlTags' }, ((S.seed && S.seed.equips) || []).map(e => h('option', { value: e.tag }, e.nome || ''))),
     ent ? null : h('div', { class: 'fotos' }, h('b', {}, 'Fotos (opcionais)'), cont, box, lab, labG),
@@ -3870,7 +3965,7 @@ function formConcluir(r, opt = {}) {
     if (mover) for (const [t, v] of Object.entries(ds)) { const s = todasSalas().find(x => x.codigo === v || x.id === v), onde = s ? s.id : v;
       for (const it of ativos(itensDoEquip(t))) if (est(it.id).onde !== onde) await setEstado(it.id, { onde }, 'onde', `${s ? rotuloSala(s) : v} (atividade mover)`); }
     const et = bEt ? await bEt.aplicar(diReg()[r.id], tFim) : null;
-    await aoConcluir(diReg()[r.id]); toast((mover ? `Concluída – "onde está" atualizado (${Object.keys(ds).length} equipamento(s))` : 'Atividade concluída') + (et ? ` · ${nomeK(et.k)}: ${et.ids.length} unidade(s)${et.junto ? ' (anteriores lançadas junto)' : ''}` : '')); volta(); };
+    await aoConcluir(diReg()[r.id]); toast((mover ? `Concluída – "onde está" atualizado (${Object.keys(ds).length} equipamento(s))` : 'Atividade concluída') + (et ? ` · ${nomeK(et.k)}: ${et.ids.length} unidade(s)${et.nJunto ? ` (${juntoTxt(et.nJunto)})` : ''}` : '')); volta(); };
   modal(h('div', { class: 'ficha', id: 'formConcluir', 'data-atid': r.id, 'data-dia': dia }, h('h2', {}, `✔ Concluir · ${atRot(r)}`),
     h('p', { class: 'sub' }, [atSobre(r), atQuem(r), atSit(r)].filter(Boolean).join(' · ')),
     h('label', { class: 'full' }, doPlano ? 'O que foi feito de fato (a frase do plano é só o ponto de partida)' : 'O que foi feito de fato', feito),
@@ -4015,6 +4110,14 @@ async function receberEscritorio(file, zPronto) {
     if ('sala_id' in c && String(f.item || '').startsWith('SALA:')) { if (salasOk.has(c.sala_id)) Object.assign(pt, { sala_id: c.sala_id, item: 'SALA:' + c.sala_id, sala: c.sala }); else sem.push(c.sala_id); }
     if (Object.keys(pt).length) { await DB.put('fotos', { ...f, ...pt, corr_pc: c.ts || 1 }); aplicados++; }
   }
+  // ciclo 22e (item 9): foto do Diário religada no PC (corrigir_fato --religar-foto; ex.: FT-0711 presa a uma atividade que não existe) – passa ao registro
+  // novo; se o aparelho mexeu na foto depois, fica a do aparelho. O próximo pacote leva a ligação nova (a lista de fotos do Diário vai sempre inteira).
+  let nRelig = 0;
+  for (const c of v.religacoes || []) {
+    const f = await DB.get('fotos', c.id); if (!f || f.diario === c.diario) continue;
+    if ((f.ts_edit || 0) > (c.ts || 0)) { mantidos.push({ id: c.id, campo: 'diario', txt: `foto ${c.id} – registro do Diário` }); continue; }
+    await DB.put('fotos', { ...f, diario: c.diario, fase: c.fase || f.fase || 'ini', corr_pc: c.ts || 1, religada_de: f.diario || '' }); nRelig++; aplicados++;
+  }
   const prep = { ...(S.meta.prep || {}) }; let nConv = 0;   // convertido para o Diário: fica marcado (o histórico e as fotos ficam), só sai da lista
   for (const c of v.convertidos || []) if (prep[c.id] && !prep[c.id].convertido) { prep[c.id] = { ...prep[c.id], convertido: 1, convertido_em: c.quando || '' }; nConv++; }
   if (nConv) { S.meta.prep = prep; await DB.put('meta', prep, 'prep'); }
@@ -4037,9 +4140,9 @@ async function receberEscritorio(file, zPronto) {
   // ciclo 22b (item 15): o escritório tem dados oficiais mais novos que os deste aparelho → avisa "importe o pacote de dados de dd/mm" (até importar)
   if (meta.seed && S.seed.versao && String(meta.seed) > String(S.seed.versao)) { S.meta.dadosNovos = String(meta.seed); await DB.put('meta', S.meta.dadosNovos, 'dadosNovos'); }
   await carregar(); render();
-  const r = { aplicados, fotos: nFotos, convertidos: nConv, diario: nDi, mantidos, sem: [...new Set(sem)] }; window.__VOLTA__ = r;
+  const r = { aplicados, fotos: nFotos, convertidos: nConv, diario: nDi, religadas: nRelig, mantidos, sem: [...new Set(sem)] }; window.__VOLTA__ = r;
   modal(h('div', { class: 'ficha', id: 'voltaResumo' }, h('h2', {}, 'Recebido do escritório'),
-    h('p', { id: 'voltaTxt' }, `${aplicados} registro(s) atualizado(s) · ${nFotos} foto(s) · ${nConv} item(ns) da Preparação convertido(s) para o Diário · ${nDi} registro(s) do Diário (presenças, pessoas, fatos).`),
+    h('p', { id: 'voltaTxt' }, `${aplicados} registro(s) atualizado(s) · ${nFotos} foto(s) · ${nConv} item(ns) da Preparação convertido(s) para o Diário · ${nDi} registro(s) do Diário (presenças, pessoas, fatos)${nRelig ? ` · ${nRelig} foto(s) religada(s) a outro registro` : ''}.`),
     mantidos.length ? h('div', { id: 'voltaMantidos' }, h('b', {}, `Mantido o do aparelho (${mantidos.length}):`), h('ul', {}, ...mantidos.map(m => h('li', {}, m.txt)))) : null,
     r.sem.length ? h('p', { class: 'sub' }, `Não existem nos dados deste aparelho (importe o pacote de dados novo): ${r.sem.join(', ')}`) : null,
     avisoDadosVelhos('voltaDadosVelhos'),
@@ -4131,7 +4234,7 @@ function pedirConferente(motivo) {
 }
 // atalho para os testes: abre a edição de forma de uma sala (o mesmo que ficha da sala → "Editar forma")
 function editarForma(id) { const s = salasDe(S.planta).find(x => x.id === id); if (!s) return false; S.edit = true; S.draw = null; S.edModo = 'vertices'; S.edTmp = { sala: s, poly: s.poly.map(p => [...p]) }; render(); return true; }
-window.__APP__ = { unMapa, unDe, caixaDe, pecasDe, desmontado, desmontar, juntarPecas, criarCaixa, abrirCaixa, etapaUM, umsDoEquip, unIt, itOuUn, fichaUM, formDesmontar, formCaixa, migrarCaixasProvisorias, notaUM, desmTxt, c22, ROT_ETAPAS, pularia, aoConcluir, formPlanejar, chegouPlano, naoVeioPlano, remarcarPlano, execPlano, planDoDia, planos, planX, fotosDoDia, telaOqueFeito, sairam, precisaOque, formPessoa, juntarPres, rotSala, areasExternas, QUEM_CONF, dadosVelhos, formAtividade, formConcluir, formOcorrencia, formEncerrar, formGrupo, salvarGrupo, gruposSalvos, gruposAuto, gruposDaTag, grupoPorId, marcarRecorrente, modelosDoDia, atAndamento, atVelha, ocAberta, diasEntre, secAtividades, secOcorrencias, prepAnd, renderPainel, telaEquip, addFoto, nomearEquipe, telaRevisao, abrirRevisao, secPresenca, lancarPres, completarNome, faltaResolver, pendenciasPacote, diaFechado, lancadaDepois, FORMATO_DIARIO, DI_FATO_NOVOS, c20, encDe, porDistancia, centroSala, foraDaTroca, antesDeFechar, extraGaleria, caixaPredio, celular, fit, entrarPlanta, idAtual, formFato, partesFaltam, prepComs, conferirTodos, setDiario, diLista, abrirDiario, alternarDestaque, snTxt, setSN, snVerif, snNorm, telaSN, SN_TXT, toggleEtapa, marcarFora, apagarFoto, apagarComConfirmacao, loteFora, volumesKanban, kbModelo, kbPos, horasEtapas, S, NAV, est, proxima, montarPacote, DB, salasDe, distSeg, pxPorMetro, editarForma, abrirSala, salaPorId, abrirEquip, ondeEsta, encerrarVistoria, tique, nomeArq, nomeFoto, importarSeed, receberEscritorio, entrarEspelho, espelho,
+window.__APP__ = { hashReg, textoEq, pendentesParaDados, c22eEm, hostTeste, rotDiK, inspLigada, setInspecao, alternarInspecao, juntoTxt, unMapa, unDe, caixaDe, pecasDe, desmontado, desmontar, juntarPecas, criarCaixa, abrirCaixa, etapaUM, umsDoEquip, unIt, itOuUn, fichaUM, formDesmontar, formCaixa, migrarCaixasProvisorias, notaUM, desmTxt, c22, ROT_ETAPAS, pularia, aoConcluir, formPlanejar, chegouPlano, naoVeioPlano, remarcarPlano, execPlano, planDoDia, planos, planX, fotosDoDia, telaOqueFeito, sairam, precisaOque, formPessoa, juntarPres, rotSala, areasExternas, QUEM_CONF, dadosVelhos, formAtividade, formConcluir, formOcorrencia, formEncerrar, formGrupo, salvarGrupo, gruposSalvos, gruposAuto, gruposDaTag, grupoPorId, marcarRecorrente, modelosDoDia, atAndamento, atVelha, ocAberta, diasEntre, secAtividades, secOcorrencias, prepAnd, renderPainel, telaEquip, addFoto, nomearEquipe, telaRevisao, abrirRevisao, secPresenca, lancarPres, completarNome, faltaResolver, pendenciasPacote, diaFechado, lancadaDepois, FORMATO_DIARIO, DI_FATO_NOVOS, c20, encDe, porDistancia, centroSala, foraDaTroca, antesDeFechar, extraGaleria, caixaPredio, celular, fit, entrarPlanta, idAtual, formFato, partesFaltam, prepComs, conferirTodos, setDiario, diLista, abrirDiario, alternarDestaque, snTxt, setSN, snVerif, snNorm, telaSN, SN_TXT, toggleEtapa, marcarFora, apagarFoto, apagarComConfirmacao, loteFora, volumesKanban, kbModelo, kbPos, horasEtapas, S, NAV, est, proxima, montarPacote, DB, salasDe, distSeg, pxPorMetro, editarForma, abrirSala, salaPorId, abrirEquip, ondeEsta, encerrarVistoria, tique, nomeArq, nomeFoto, importarSeed, receberEscritorio, entrarEspelho, espelho,
   oficialDe, mostrarQR, entrouSala, diferenca, etAtual, crPend, setCrated, crateTodos, entregarAparelho, restaurar, inativo, prepItens, ficha, fecharDia, enviarPacote, anexarRecebidas, telaRecebidas, dataExif, estadoBateria, prepFotos, unificarPrep, gerarDeNovo, telaAbertura, telaCalibrar, fotosDaSala, addFotoSala, editarFoto, compartilhar, lembretes, isoLocal, qrSvg };
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => { });
 iniciar();

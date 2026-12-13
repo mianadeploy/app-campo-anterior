@@ -482,3 +482,6 @@ body.espelho label:has(#inRestaurar),body.espelho label:has(#inImportar){display
 .um-sec{border:1px solid var(--line);border-radius:8px;padding:6px 10px;margin:8px 0}.um-lista{display:flex;flex-wrap:wrap;gap:4px;margin:6px 0}
 .um-notas{font-size:13px;color:#30302e;margin:4px 0}.at-etapa{border:1px solid var(--line);border-radius:8px;padding:6px 10px;margin:8px 0}
 .aviso-pula{color:#8a4b00;font-weight:600}.etapas.um-anda .mini{white-space:nowrap}
+
+/* ciclo 22e (item 2): chave "Inspeção predial" na barra de status */
+.pill.insp{border:0;cursor:pointer;font-weight:600}.pill.insp.on{background:#ffe7cc;color:#8a4b00}.pill.insp.off{background:#e9ecef;color:#495057}
