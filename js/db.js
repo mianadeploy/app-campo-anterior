@@ -73,5 +73,8 @@ export const del = (store, key) => _soLeitura ? Promise.resolve() : tx(store, 'r
 export const all = (store) => tx(store, 'readonly', s => req(s.getAll())).then(l => l.map(comBlobs));
 export const clear = (store) => _soLeitura ? Promise.resolve() : tx(store, 'readwrite', s => req(s.clear()));
 export const putMany = async (store, vals) => { for (const v of vals) await put(store, v); };
+// ciclo 22f: vários registros SEM foto numa transação só (restaurar o backup): no Safari, um a um leva segundos a cada cem. Ou entra tudo, ou nada;
+// com "limpa", a tabela é esvaziada na mesma transação (uma interrupção no meio deixa o que havia antes).
+export const putLote = (store, vals, limpa) => _soLeitura ? Promise.resolve() : tx(store, 'readwrite', s => { if (limpa) s.clear(); for (const v of vals) s.put(v); });
 export const blobComoBytes = () => semBlob;
 export const STORE_NAMES = STORES;

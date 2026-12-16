@@ -485,3 +485,6 @@ body.espelho label:has(#inRestaurar),body.espelho label:has(#inImportar){display
 
 /* ciclo 22e (item 2): chave "Inspeção predial" na barra de status */
 .pill.insp{border:0;cursor:pointer;font-weight:600}.pill.insp.on{background:#ffe7cc;color:#8a4b00}.pill.insp.off{background:#e9ecef;color:#495057}
+
+/* ciclo 22f: o local dentro do formulário de uma linha (Planejar) – os 150 px eram largura e viravam altura */
+.di-form .campo-local{flex:1 1 100%}.di-form .campo-local input[type=text]{flex:0 0 auto;width:100%}
