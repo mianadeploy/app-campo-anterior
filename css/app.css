@@ -488,3 +488,13 @@ body.espelho label:has(#inRestaurar),body.espelho label:has(#inImportar){display
 
 /* ciclo 22f: o local dentro do formulário de uma linha (Planejar) – os 150 px eram largura e viravam altura */
 .di-form .campo-local{flex:1 1 100%}.di-form .campo-local input[type=text]{flex:0 0 auto;width:100%}
+/* ciclo 22g (item 1): registro do dia e "faz parte de" (faixa fixa no pé, por cima da planta) */
+#formRegDia label.full { display: block; }
+#formRegDia label.full textarea, #formRegDia label.full input, .rd-inline textarea, .rd-inline input { display: block; width: 100%; box-sizing: border-box; margin-top: 4px; }
+.rd-inline { margin-top: 6px; }
+.faz-parte { position: fixed; left: 0; right: 0; bottom: 0; z-index: 60; background: #fff; border-top: 3px solid #1f3a5f; box-shadow: 0 -4px 14px rgba(0,0,0,.18); padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); max-height: 50vh; overflow-y: auto; }
+.faz-parte .di-ac { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.faz-parte .di-ac button { white-space: normal; text-align: left; }
+/* com a faixa "faz parte de" aberta, o aviso (toast) vai para o alto da tela – no pé ele tampava os botões da faixa */
+body:has(.faz-parte) #toast { bottom: auto; top: 12px; }
+body:has(.faz-parte) #toast:not(.on) { transform: translateX(-50%) translateY(-220px); }

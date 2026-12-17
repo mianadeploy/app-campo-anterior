@@ -19,7 +19,9 @@ function norm(c, v) {
   if (Array.isArray(v)) return v.map(nfc).join('\u001f');
   return nfc(v);
 }
-export const textoEq = r => CAMPOS_EQ.map(c => `${c}=${norm(c, (r || {})[c])}`).join('\n');
+// ciclo 22g: o registro do dia (k 'ativd') leva também os lançamentos – "id:texto", em ordem de id, sem os apagados (só ele: o hash dos outros não muda)
+const lancEq = r => (r.lanc || []).filter(l => l && l.id && !l.apagado).map(l => `${l.id}:${String(l.txt || '').normalize('NFC').trim()}`).sort().join('\x1f');
+export const textoEq = r => CAMPOS_EQ.map(c => `${c}=${norm(c, (r || {})[c])}`).join('\n') + ((r || {}).k === 'ativd' ? `\nlanc=${lancEq(r)}\nprev=${String(r.prev || '').normalize('NFC').trim()}` : '');
 // SHA-1 síncrono (sem crypto.subtle: vale também fora de contexto seguro)
 export function sha1hex(str) {
   const b = new TextEncoder().encode(str), n = b.length, L = (((n + 8) >> 6) + 1) * 16, w = new Int32Array(L);
