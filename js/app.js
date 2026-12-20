@@ -5,7 +5,7 @@ import { qrSvg } from './qr.js';
 import { KB_COLS, KB_CSS, kbModelo, kbHtml, kbPos } from './kanban.js';
 import { hashReg, textoEq } from './equaliza.js';
 
-export const APP_VERSION = '1.20.0';
+export const APP_VERSION = '1.20.1';
 const DITAR = 'use o microfone do teclado para ditar';
 const ACEITA_PACOTE = '.zip,.json,application/zip,application/x-zip-compressed,application/json,application/octet-stream';
 const ETAPAS = ['Conferido', 'Preparado', 'Desceu', 'Na doca', 'Embarcado'];   // CHAVES das etapas (campo dos eventos): não mudam
@@ -4102,6 +4102,7 @@ async function pendenciasPacote() {
   return out;
 }
 function abrirRevisao(dia) { if (!S.seed) return; return telaRevisao({ dia: dia || isoDia() }); }
+const REV_ESPERA = 1500;   // ciclo 22h (B): ms sem mudar para a saída digitada na Revisão ser gravada
 // Revisão do dia (mock-up 6). fechar = true: aberta pelo "Fechar o dia" (substitui o "Antes de fechar o dia" do ciclo 20, sem perder nada dele:
 // quem não saiu já vem com a hora do último registro do dia; falta de Cheguei / Saí pede a hora, em branco = pula). Pode fechar com pendência.
 // Devolve uma promessa: true = fechar (no modo fechar), false = cancelou. Trocar de dia, lançar e editar redesenham a mesma tela (a promessa é a mesma).
@@ -4128,11 +4129,17 @@ async function telaRevisao(o = {}) {
   // no RDA). A hora digitada é gravada na hora e não é deduzida; depois do "Saí" do conferente, só com confirmação.
   const sugSai = d => saiConf(d) || (d === dia && inSaiV() ? inSaiV() : '') || (ultDe(d) ? diHora(ultDe(d)) : '');
   let inSaiV = () => '';
-  const inPes = F.abertas.map(r => { const inp = h('input', { type: 'time', value: '', 'data-saida': r.id });
-    const grava = async () => { const v = inp.value; if (!/^\d{2}:\d{2}$/.test(v) || inp.dataset.gravada === v) return;
-      if (!okDepoisDoSai(v, r.dia, nomePres(r))) { inp.value = inp.dataset.gravada || (fechar ? sugSai(r.dia) : ''); return; }
+  // ciclo 22h (B): gravar a cada evento do campo de hora gravava as horas do meio da digitação (18:44 passa por 18:04) e podia pedir a confirmação
+  // "depois do seu Saí" no meio dela. Agora: cada tecla vai para o rascunho (um redesenho devolve o que foi digitado); grava quando o valor fica
+  // estável (REV_ESPERA ms sem mudar) ou ao sair do campo. Hora depois do "Saí" do conferente nunca grava pela espera: só ao sair do campo, com a pergunta.
+  const inPes = F.abertas.map(r => { const ch = 'sai:' + r.id, inp = h('input', { type: 'time', value: '', 'data-saida': r.id }); let tmr = 0;
+    if (rasc.v[ch] != null) { inp.value = rasc.v[ch]; inp.dataset.mexeu = '1'; }
+    const grava = async saindo => { clearTimeout(tmr); const v = inp.value; if (!/^\d{2}:\d{2}$/.test(v) || inp.dataset.gravada === v) return;
+      const sc = saiConf(r.dia); if (sc && v > sc && !saindo) return;   // depois do "Saí": espera sair do campo
+      if (!okDepoisDoSai(v, r.dia, nomePres(r))) { inp.value = inp.dataset.gravada || (fechar ? sugSai(r.dia) : ''); rasc.v[ch] = inp.value; return; }
       inp.dataset.gravada = v; inp.dataset.mexeu = '1'; await setDiario('pres', r.id, { sai: v, sai_fech: 0 }, 'sai', `${v} (revisão)`); };
-    inp.addEventListener('input', grava); inp.addEventListener('change', grava); return inp; });
+    const digitou = () => { rasc.v[ch] = inp.value; inp.dataset.mexeu = '1'; clearTimeout(tmr); tmr = setTimeout(() => grava(false), REV_ESPERA); };
+    inp.addEventListener('input', digitou); inp.addEventListener('change', digitou); inp.addEventListener('blur', () => setTimeout(() => { if (inp.isConnected) grava(true); }, 0)); return inp; });   // campo tirado por um redesenho: não pergunta (fica no rascunho)
   const inChe = faltaChe ? comRasc(h('input', { type: 'time', id: 'fechChe', 'data-ponto': 'cheguei' }), 'che') : null, inSai = faltaSai ? comRasc(h('input', { type: 'time', id: 'fechSai', 'data-ponto': 'sai' }), 'sai') : null;
   if (inSai) inSaiV = () => (/^\d{2}:\d{2}$/.test(inSai.value) ? inSai.value : '');
   const sugere = () => { if (fechar) F.abertas.forEach((r, i) => { if (!inPes[i].dataset.mexeu) inPes[i].value = sugSai(r.dia); }); };
@@ -4146,6 +4153,9 @@ async function telaRevisao(o = {}) {
   const aplicar = async () => {
     for (let i = 0; i < F.abertas.length; i++) if (inPes[i].value && inPes[i].dataset.gravada !== inPes[i].value) {
       const sug = fechar && !inPes[i].dataset.mexeu;   // ciclo 22g: só a sugerida e não mexida é deduzida
+      // ciclo 22h (B): digitada depois do "Saí" e ainda não confirmada (o botão foi tocado direto do campo): pergunta aqui, uma vez
+      if (!sug && !okDepoisDoSai(inPes[i].value, F.abertas[i].dia, nomePres(F.abertas[i]))) { inPes[i].value = inPes[i].dataset.gravada || ''; continue; }
+      inPes[i].dataset.gravada = inPes[i].value;
       await setDiario('pres', F.abertas[i].id, { sai: inPes[i].value, sai_fech: sug ? 1 : 0 }, 'sai', `${inPes[i].value}${sug ? ' (no fechamento, sugerida)' : ' (revisão)'}`); }
     for (const [inp, tipo] of [[inChe, 'cheguei'], [inSai, 'sai']]) if (inp && inp.value) {
       const ts = diTsDia(inp.value, dia); await setDiario('ponto', diId('ponto'), { tipo, hora: ts, dia, ...(fechar ? { no_fech: 1 } : { na_revisao: 1 }) }, tipo === 'cheguei' ? 'Cheguei' : 'Saí', `${diHora(ts)}${fechar ? ' (no fechamento)' : ' (revisão)'}`); }
@@ -4412,7 +4422,20 @@ async function aoConcluir(r) {
 // concluir (fim, foto do fim, destino de cada equipamento se "mover") ou marcar "não feita"
 function formConcluir(r, opt = {}) {
   const volta = opt.depois || (() => modal(telaDiario())), dia = opt.dia || (r.dia > isoDia() ? r.dia : isoDia()), outroDia = dia !== isoDia();
-  const fim = h('input', { type: 'time', id: 'atFimHora', value: opt.fim || (outroDia ? '' : diHora(Date.now())) });
+  // ciclo 22h (D): atividade de dia anterior concluída hoje sem ninguém dela no site hoje (ex.: o chaveiro de 14/12 concluído em 15/12) – pergunta
+  // em que dia ela terminou; padrão: o último dia com presença de alguém dela. "Dela" = quem faz (pessoas) e as presenças da planejada. Sem ninguém
+  // ligado, não pergunta (como antes).
+  const pesAt = [...new Set([...(r.quem_pessoas || []), r.quem_pessoa, ...(r.plano ? diLista('pres', p => p.plano === r.plano && !p.anulado).map(p => p.pessoa) : [])].filter(Boolean))];
+  const presDe = d => diLista('pres', p => p.dia === d && pesAt.includes(p.pessoa) && !p.anulado);
+  const perg = !opt.dia && (r.dia || dia) < dia && pesAt.length > 0 && !presDe(dia).length;
+  const diasP = perg ? [...new Set(diLista('pres', p => pesAt.includes(p.pessoa) && !p.anulado && (p.dia || '') >= (r.dia || '') && (p.dia || '') < dia).map(p => p.dia))].sort().reverse() : [];
+  const ultSai = d => presDe(d).map(p => p.sai || '').filter(x => /^\d{2}:\d{2}$/.test(x)).sort().pop() || '';
+  const selDia = perg ? h('select', { id: 'atDiaFim' }, ...(diasP.length ? diasP : [r.dia]).map((d, k) => h('option', { value: d }, `${diBr(d)}${k === 0 && diasP.length ? ' – último dia com presença' : ''}`)),
+    h('option', { value: dia }, `hoje (${diBr(dia)})`)) : null;
+  const dF = () => (selDia ? selDia.value : dia);
+  const fim = h('input', { type: 'time', id: 'atFimHora', value: opt.fim || (perg ? ultSai(dF()) : outroDia ? '' : diHora(Date.now())) });
+  const rotFim = h('span', {}, perg ? (dF() === isoDia() ? 'Fim' : `Fim (${diBr(dF())})`) : outroDia ? `Fim (${diBr(dia)})` : 'Fim');
+  if (selDia) selDia.addEventListener('change', () => { fim.value = dF() === isoDia() ? diHora(Date.now()) : ultSai(dF()); rotFim.textContent = dF() === isoDia() ? 'Fim' : `Fim (${diBr(dF())})`; });
   const fFim = blocoFotos(r.id, 'fim', 0, 'Fotos do fim (opcionais)');
   const mover = r.tipo === 'mover' && (r.tags || []).length;
   const dest = mover ? r.tags.map(t => h('input', { type: 'text', list: 'dlSalas', 'data-atdest': t, maxlength: 80, placeholder: 'destino (sala ou local)', autocomplete: 'off', value: ((r.destinos || {})[t]) || '' })) : [];
@@ -4423,29 +4446,30 @@ function formConcluir(r, opt = {}) {
   const doPlano = !!(r.plano && r.txt_plano), confFeito = h('input', { type: 'checkbox', id: 'atFeitoConf' });
   const bEt = c22('etapa') && (r.tags || []).length ? blocoConcluiEtapa(r) : null;   // ciclo 22d (item 5)
   const conclui = async () => {
-    if (outroDia && !fim.value) { toast('Informe a hora do fim'); fim.focus(); return; }
+    const dia_ = dF(); if (dia_ !== isoDia() && !fim.value) { toast('Informe a hora do fim'); fim.focus(); return; }
     const fd = feito.value.trim(); if (!fd) { toast('Escreva o que foi feito de fato'); feito.focus(); return; }
     if (doPlano && fd === r.txt_plano.trim() && !confFeito.checked) { toast('Confirme (☑) que foi feito o que estava planejado, ou reescreva o que foi feito de fato'); feito.focus(); return; }
-    const tFim = diTsDia(fim.value, dia) || Date.now(); if (dia === r.dia && r.ini && tFim < r.ini) { toast('O fim é antes do início'); return; }
+    const tFim = diTsDia(fim.value, dia_) || Date.now(); if (dia_ === r.dia && r.ini && tFim < r.ini) { toast('O fim é antes do início'); return; }
     const ds = {}; for (const i of dest) { if (!i.value.trim()) { toast(`Informe o destino de ${i.dataset.atdest}`); i.focus(); return; } ds[i.dataset.atdest] = i.value.trim(); }
     // ciclo 22g (item 1): atividade de vários dias – o "o que foi feito de fato" vai para o registro do dia da conclusão; o txt da atividade não muda
-    const varios = (r.dia || dia) < dia || lancsDe(r.id, dia).length || diLista('ativd', x => x.ativ === r.id && !x.apagado).length;
-    if (varios && fd !== (r.txt || '').trim()) await addLanc(r, dia, { txt: fd, concl: 1, ...(fim.value ? { hora: fim.value } : {}) });
-    await setDiario('ativ', r.id, { sit: 'concluida', fim: tFim, dia_fim: dia, ...(varios ? {} : { txt: fd }), feito_conf: 1, ...(mover ? { destinos: ds } : {}) }, 'atividade concluída', fd);
+    const varios = (r.dia || dia_) < dia_ || lancsDe(r.id, dia_).length || diLista('ativd', x => x.ativ === r.id && !x.apagado).length;
+    if (varios && fd !== (r.txt || '').trim()) await addLanc(r, dia_, { txt: fd, concl: 1, ...(fim.value ? { hora: fim.value } : {}) });
+    await setDiario('ativ', r.id, { sit: 'concluida', fim: tFim, dia_fim: dia_, ...(varios ? {} : { txt: fd }), feito_conf: 1, ...(mover ? { destinos: ds } : {}) }, 'atividade concluída', fd);
     if (mover) for (const [t, v] of Object.entries(ds)) { const s = todasSalas().find(x => x.codigo === v || x.id === v), onde = s ? s.id : v;
       for (const it of ativos(itensDoEquip(t))) if (est(it.id).onde !== onde) await setEstado(it.id, { onde }, 'onde', `${s ? rotuloSala(s) : v} (atividade mover)`); }
     const et = bEt ? await bEt.aplicar(diReg()[r.id], tFim) : null;
     await aoConcluir(diReg()[r.id]); toast((mover ? `Concluída – "onde está" atualizado (${Object.keys(ds).length} equipamento(s))` : 'Atividade concluída') + (et ? ` · ${nomeK(et.k)}: ${et.ids.length} unidade(s)${et.nJunto ? ` (${juntoTxt(et.nJunto)})` : ''}` : '')); volta(); };
   modal(h('div', { class: 'ficha', id: 'formConcluir', 'data-atid': r.id, 'data-dia': dia }, h('h2', {}, `✔ Concluir · ${atRot(r)}`),
     h('p', { class: 'sub' }, [atSobre(r), atQuem(r), atSit(r)].filter(Boolean).join(' · ')),
+    perg ? h('div', { class: 'aviso-dia', id: 'atDiaFimBloco' }, h('p', {}, 'Ninguém desta atividade esteve no site hoje. Em que dia ela terminou?'), h('label', {}, 'Terminou em ', selDia)) : null,
     h('label', { class: 'full' }, doPlano ? 'O que foi feito de fato (a frase do plano é só o ponto de partida)' : 'O que foi feito de fato', feito),
     doPlano ? h('label', { class: 'chk full', id: 'atFeitoConfL' }, confFeito, ` confirmo: foi feito o que estava planejado ("${r.txt_plano}")`) : null,
-    h('label', {}, outroDia ? `Fim (${diBr(dia)})` : 'Fim', fim), fFim.el,
+    h('label', {}, rotFim, ' ', fim), fFim.el,
     bEt ? bEt.el : null,
     mover ? h('div', { id: 'atDestinos' }, h('b', {}, 'Destino de cada equipamento (atualiza o "onde está" dos volumes)'), r.tags.map((t, k) => h('div', { class: 'di-l', 'data-atdestl': t }, h('b', {}, t), dest[k]))) : null,
     salasDl(),
     h('div', { class: 'acts' }, h('button', { type: 'button', id: 'btnAtConcVoltar', onclick: volta }, 'Voltar'),
-      h('span', { class: 'at-ja' }, nao, h('button', { type: 'button', id: 'btnAtNaoFeita', onclick: async () => { await setDiario('ativ', r.id, { sit: 'nao_feita', fim: diTsDia(fim.value, dia) || Date.now(), dia_fim: dia, motivo: nao.value.trim() }, 'atividade não feita', r.txt); toast('Marcada como não feita'); volta(); } }, 'não feita')),
+      h('span', { class: 'at-ja' }, nao, h('button', { type: 'button', id: 'btnAtNaoFeita', onclick: async () => { await setDiario('ativ', r.id, { sit: 'nao_feita', fim: diTsDia(fim.value, dF()) || Date.now(), dia_fim: dF(), motivo: nao.value.trim() }, 'atividade não feita', r.txt); toast('Marcada como não feita'); volta(); } }, 'não feita')),
       h('button', { type: 'button', class: 'primary', id: 'btnAtConcluir', onclick: conclui }, '✔ Concluir'))));
 }
 // recorrente: no dia, feito / não feito / N/A (um registro por modelo e dia; não feito não é erro; tocar de novo desfaz)

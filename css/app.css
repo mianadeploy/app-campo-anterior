@@ -498,3 +498,6 @@ body.espelho label:has(#inRestaurar),body.espelho label:has(#inImportar){display
 /* com a faixa "faz parte de" aberta, o aviso (toast) vai para o alto da tela – no pé ele tampava os botões da faixa */
 body:has(.faz-parte) #toast { bottom: auto; top: 12px; }
 body:has(.faz-parte) #toast:not(.on) { transform: translateX(-50%) translateY(-220px); }
+/* ciclo 22h (D): "em que dia ela terminou?" no Concluir */
+.aviso-dia { background: #fff8e1; border: 1px solid #f0c36d; border-radius: 8px; padding: 8px 10px; margin: 6px 0; }
+.aviso-dia p { margin: 0 0 6px; }
