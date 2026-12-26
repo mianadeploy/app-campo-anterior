@@ -481,6 +481,9 @@ body.espelho label:has(#inRestaurar),body.espelho label:has(#inImportar){display
 .um-det{padding:0 0 6px 12px;background:#f4f7fb}.um-det .it{border-top:0}
 .um-sec{border:1px solid var(--line);border-radius:8px;padding:6px 10px;margin:8px 0}.um-lista{display:flex;flex-wrap:wrap;gap:4px;margin:6px 0}
 .um-notas{font-size:13px;color:#30302e;margin:4px 0}.at-etapa{border:1px solid var(--line);border-radius:8px;padding:6px 10px;margin:8px 0}
+.um-emb{font-size:11px;padding:2px 7px;background:#eef1f5;color:#30302e}.um-emb.embalado{background:#fff1d6;color:#8a4b00}.um-emb.fechada{background:#dff3e0;color:#0a5c0a}
+.um-est{font-size:12px;padding:2px 8px}.um-est.aberto{background:#f1e9f7;color:#5b2a7a}.um-est.fechado{background:#dff3e0;color:#0a5c0a}
+.it-ed{margin:8px 0}.it-l{display:flex;gap:4px;margin:4px 0;align-items:center}.it-l .itQ{width:58px;flex:0 0 58px}.it-l .itD{flex:3 1 120px;min-width:0}.it-l .itP{flex:1 1 70px;min-width:0}.um-lista-v .di-l{display:block}
 .aviso-pula{color:#8a4b00;font-weight:600}.etapas.um-anda .mini{white-space:nowrap}
 
 /* ciclo 22e (item 2): chave "Inspeção predial" na barra de status */
@@ -493,6 +496,13 @@ body.espelho label:has(#inRestaurar),body.espelho label:has(#inImportar){display
 #formRegDia label.full textarea, #formRegDia label.full input, .rd-inline textarea, .rd-inline input { display: block; width: 100%; box-sizing: border-box; margin-top: 4px; }
 .rd-inline { margin-top: 6px; }
 .faz-parte { position: fixed; left: 0; right: 0; bottom: 0; z-index: 60; background: #fff; border-top: 3px solid #1f3a5f; box-shadow: 0 -4px 14px rgba(0,0,0,.18); padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); max-height: 50vh; overflow-y: auto; }
+/* ciclo 22l: oferta de local pela foto (em cima, para não cobrir a faixa "faz parte de"), grupo e lista da marcação em lote */
+.faz-parte.oferece-local { top: 0; bottom: auto; border-top: 0; border-bottom: 3px solid #1f3a5f; padding: calc(10px + env(safe-area-inset-top)) 12px 10px; z-index: 61; }
+.eqrow.eq-grupo, details.eq-grupo > summary { border-left: 5px solid #1f3a5f; }
+.eq-grupo-l { margin-left: 10px; }
+.lt-lista { max-height: 46vh; overflow-y: auto; }
+.lt-lista label { min-height: 40px; }
+.lt-lista input[type=checkbox] { flex: 0 0 24px; width: 24px; height: 24px; }
 .faz-parte .di-ac { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .faz-parte .di-ac button { white-space: normal; text-align: left; }
 /* com a faixa "faz parte de" aberta, o aviso (toast) vai para o alto da tela – no pé ele tampava os botões da faixa */

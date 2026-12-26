@@ -20,7 +20,16 @@ const kbHora = (v, j) => (j === 5 ? v.cr_t : j === 6 ? (v.t || [])[4] : (v.t || 
 const kbQuem = (v, j) => (j === 5 ? v.cr_q : j === 6 ? (v.q || [])[4] : (v.q || [])[j - 1]) || '';
 const kbP2 = n => String(n).padStart(2, '0');
 export const kbData = ts => { if (!ts) return ''; const d = new Date(ts); return `${kbP2(d.getDate())}/${kbP2(d.getMonth() + 1)} ${kbP2(d.getHours())}:${kbP2(d.getMinutes())}`; };
-export const kbVol = v => (v.xy && v.xy.length === 2 ? `vol. ${v.xy[0]}/${v.xy[1]}` : 'vol.');
+export const kbVol = v => (v.rot ? v.rot : v.xy && v.xy.length === 2 ? `vol. ${v.xy[0]}/${v.xy[1]}` : 'vol.');
+// Ciclo 22j – volumes de embalagem do equipamento (v.um = { id (volume do edital), n, k (com caixa fechada), ab (aberto) }): a mesma frase no cartão do
+// app, no painel do escritório e na vista (tools/unidades.py texto_emb e tools/painel_vista.py). Não entra na conta das colunas.
+export const kbUMTxt = r => (!r || !r.n ? '' : r.ab ? `aberto · ${r.n} volume${r.n === 1 ? '' : 's'} (${r.k} com caixa fechada)` : `${r.n} volume${r.n === 1 ? '' : 's'}`);
+export function kbUM(vs) { const m = new Map(); for (const v of vs) if (v.um && v.um.n) m.set(v.um.id, v.um); if (!m.size) return null; const l = [...m.values()]; return { n: l.reduce((s, x) => s + x.n, 0), k: l.reduce((s, x) => s + (x.k || 0), 0), ab: l.some(x => x.ab) }; }
+// Ciclo 22l – grupo de equipamentos iguais (v.grupo, v.grupo_nome – do pacote de dados; não é o "Grupo" salvo no Diário). O quadro mostra UM cartão do
+// grupo em CADA coluna em que ele tem equipamento, com a contagem daquela coluna ("Grupo X: 13"); a soma das colunas dá o total do grupo. O toque abre
+// só os equipamentos daquela coluna, cada um com o cartão de sempre. As contas das colunas (equipamentos, volumes) não mudam.
+// Equipamento do grupo inteiro dentro de caixa (v.cx = a caixa): a caixa é que anda, com cartão próprio; ele aparece só dentro do grupo e não conta de novo.
+export const kbGrupoKey = (g, k) => `grupo:${g}:${k}`;
 const kbEsc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 // alertas de um volume: pulou etapa (uma etapa feita com outra anterior, que se aplica, por fazer), embarcado sem crated,
 // etapa marcada sem hora no histórico (o registro "não pegou" inteiro)
@@ -63,10 +72,10 @@ export function kbColuna(at) {
 export function kbModelo(itens, f = {}) {
   const eq = new Map();
   for (const v of itens) { if (!eq.has(v.tag)) eq.set(v.tag, []); eq.get(v.tag).push(v); }
-  const cols = KB_COLS.map((nome, k) => ({ k, nome, cards: [], nv: 0, nfe: 0 })), fora = [], div = [];
+  const cols = KB_COLS.map((nome, k) => ({ k, nome, cards: [], cxs: [], nv: 0, nfe: 0 })), fora = [], div = [];
   for (const [tag, vs] of eq) {
     const at = vs.filter(v => v.esc === 'ativo'), vf = vs.filter(v => v.esc === 'fora'), vd = vs.filter(v => v.esc === 'diverg');
-    const base = { tag, equip: vs[0].equip || '', lote: vs[0].lote || '—', vs, at, nFora: vf.length, nDiv: vd.length };
+    const base = { tag, equip: vs[0].equip || '', lote: vs[0].lote || '—', grupo: vs[0].grupo || '', grupo_nome: vs[0].grupo_nome || vs[0].grupo || '', vs, at, nFora: vf.length, nDiv: vd.length };
     const passa = (!f.lote || base.lote === f.lote) && (!f.nivel || vs.some(v => v.nivel === f.nivel)) && (!f.sala || vs.some(v => v.sala === f.sala));
     if (!passa) continue;
     if (vf.length) fora.push({ ...base, lista: vf });
@@ -90,12 +99,13 @@ export function kbModelo(itens, f = {}) {
     c.emAndamento = K.andamento || K.saida.parcial;   // embarque parcial também é pendência
     if (f.pend && !c.emAndamento && !c.alertas.length) continue;
     if (f.et !== undefined && f.et !== '' && +f.et !== col) continue;
+    if (at.every(v => v.cx)) { cols[col].cxs.push(c); continue; }   // ciclo 22l: dentro de caixa – só no cartão do grupo
     cols[col].cards.push(c); cols[col].nv += at.length;
     for (let j = 1; j <= 6; j++) cols[j].nfe += at.filter(v => kbFeito(v, j)).length;
     cols[0].nfe += at.filter(v => !kbFeito(v, 1)).length;
   }
   const ord = (a, b) => String(a.lote).localeCompare(String(b.lote)) || a.tag.localeCompare(b.tag);
-  for (const c of cols) c.cards.sort(ord); fora.sort(ord); div.sort(ord);
+  for (const c of cols) { c.cards.sort(ord); c.cxs.sort(ord); } fora.sort(ord); div.sort(ord);
   const uniq = l => [...new Set(l.filter(Boolean))].sort();
   const todos = cols.flatMap(c => c.cards);
   return { cols, fora, div, nEq: cols.reduce((s, c) => s + c.cards.length, 0), nVol: cols.reduce((s, c) => s + c.nv, 0),
@@ -121,12 +131,31 @@ function kbCartao(c, abertos) {
     <button type="button" class="kb-top" data-kbx="${kbEsc(c.tag)}" aria-expanded="${ab ? 'true' : 'false'}"><b>${kbEsc(c.tag)}</b><span class="kb-nm">${kbEsc(c.equip)}</span><small>${c.at.length} vol. ${ab ? '▴' : '▾'}</small></button>
     <div class="kb-bar" title="${nomeEt}: ${c.feitos} de ${c.tot}"><i style="width:${pc}%;background:${KB_COR[c.col]}"></i></div>
     <div class="kb-l1" data-kbprog="${c.feitos}/${c.tot}"><b>${c.col ? `${nomeEt} ${c.feitos}/${c.tot}` : `A conferir · ${c.tot} vol.`}</b></div>
+    ${kbUM(c.at) ? `<div class="kb-um" data-kbum="${kbUM(c.at).ab ? 'aberto' : 'fechado'}">📦 ${kbUMTxt(kbUM(c.at))}</div>` : ''}
     ${c.saida && c.saida.parcial ? `<div class="kb-parcial" data-kbparcial="${c.saida.emb}/${c.saida.tot}">${c.saida.txt} embarcados – o equipamento só sai com todos</div>` : ''}
     ${c.concl ? `<div class="kb-ok" data-kbconcl="${c.concl.ts || 0}">✔ ${c.concl.nome}: concluído ${c.concl.ts ? 'em ' + kbData(c.concl.ts) : '(sem hora no histórico)'}${c.concl.quem ? ' (' + kbEsc(c.concl.quem) + ')' : ''}</div>` : ''}
     ${falt.length && c.feitos ? `<div class="kb-falta" data-kbfalta="${falt.length}">${falt.length === 1 ? 'falta' : 'faltam ' + falt.length}: ${falt.slice(0, 8).map(kbFaltaVol).join(', ')}${falt.length > 8 ? '…' : ''}</div>` : ''}
     ${c.alertas.length ? `<div class="kb-al" data-kbal="${c.alertas.length}">⚠ ${c.alertas.slice(0, 3).map(x => `${kbVol(x.v)}: ${x.a.map(kbEsc).join(', ')}`).join(' · ')}${c.alertas.length > 3 ? ` · e mais ${c.alertas.length - 3}` : ''}</div>` : ''}
     ${c.nFora || c.nDiv ? `<div class="kb-nota">${[c.nFora ? `${c.nFora} fora do escopo` : '', c.nDiv ? `${c.nDiv} em divergência` : ''].filter(Boolean).join(' · ')} (à parte)</div>` : ''}
     ${ab ? `<div class="kb-vols">${c.vs.map(kbLinhaVol).join('')}</div>` : ''}</div>`;
+}
+// os cartões de uma coluna, com os do mesmo grupo juntos no lugar do primeiro: [{ c } | { g, nome, lote, k, cs }]
+export function kbAgrupa(col) {
+  const out = [], gs = new Map();
+  for (const c of [...col.cards, ...(col.cxs || [])]) {
+    if (!c.grupo) { out.push({ c, lote: c.lote }); continue; }
+    if (!gs.has(c.grupo)) { const x = { g: c.grupo, nome: c.grupo_nome, lote: c.lote, k: col.k, cs: [] }; gs.set(c.grupo, x); out.push(x); }
+    gs.get(c.grupo).cs.push(c);
+  }
+  return out;
+}
+export const kbNGrupos = cards => { const l = cards.filter(c => c.grupo); return l.length ? ` (${l.length} em ${new Set(l.map(c => c.grupo)).size} grupo${new Set(l.map(c => c.grupo)).size === 1 ? '' : 's'})` : ''; };
+function kbGrupo(x, abertos) {
+  const k = kbGrupoKey(x.g, x.k), ab = abertos && abertos.has(k), al = x.cs.filter(c => c.alertas.length).length, cx = x.cs.filter(c => c.at.every(v => v.cx)).length;
+  return `<div class="kb-card kb-grupo${al ? ' kb-alerta' : ''}${ab ? ' kb-aberto' : ''}" data-kbg="${kbEsc(x.g)}" data-col="${x.k}" data-kbgn="${x.cs.length}">
+    <button type="button" class="kb-top" data-kbx="${kbEsc(k)}" aria-expanded="${ab ? 'true' : 'false'}"><b>Grupo ${kbEsc(x.nome)}: ${x.cs.length}</b><small>${x.cs.reduce((s, c) => s + c.at.length, 0)} vol. ${ab ? '▴' : '▾'}</small></button>
+    ${cx ? `<div class="kb-nota">${cx} dentro de caixa</div>` : ''}${al ? `<div class="kb-al">⚠ ${al} com alerta</div>` : ''}
+    ${ab ? `<div class="kb-gl">${x.cs.map(c => kbCartao(c, abertos)).join('')}</div>` : ''}</div>`;
 }
 function kbFaixa(lista, classe, titulo, sub, abertos) {
   if (!lista.length) return '';
@@ -139,11 +168,11 @@ function kbFaixa(lista, classe, titulo, sub, abertos) {
 // e preenche as miniaturas img[data-kbfoto].
 export function kbHtml(m, abertos) {
   const col = c => { let lt = null;
-    return `<section class="kb-col${c.cards.length ? '' : ' kb-vazia'}" data-kbcol="${c.k}"><h3><i style="background:${KB_COR[c.k]}"></i>${c.nome}<small data-kbnv="${c.nv}">${c.cards.length} equip. · ${c.nv} vol.</small><small class="kb-nfe" data-kbnfe="${c.nfe}">${c.nfe} vol. ${KB_FEITO[c.k]}</small></h3>${
-      c.cards.map(x => { const cab = x.lote !== lt ? `<div class="kb-lote">Lote ${kbEsc(x.lote)}</div>` : ''; lt = x.lote; return cab + kbCartao(x, abertos); }).join('') || '<p class="kb-nada">—</p>'}</section>`; };
+    return `<section class="kb-col${c.cards.length ? '' : ' kb-vazia'}" data-kbcol="${c.k}"><h3><i style="background:${KB_COR[c.k]}"></i>${c.nome}<small data-kbnv="${c.nv}">${c.cards.length} equip.${kbNGrupos(c.cards)} · ${c.nv} vol.</small><small class="kb-nfe" data-kbnfe="${c.nfe}">${c.nfe} vol. ${KB_FEITO[c.k]}</small></h3>${
+      kbAgrupa(c).map(x => { const cab = x.lote !== lt ? `<div class="kb-lote">Lote ${kbEsc(x.lote)}</div>` : ''; lt = x.lote; return cab + (x.g ? kbGrupo(x, abertos) : kbCartao(x.c, abertos)); }).join('') || '<p class="kb-nada">—</p>'}</section>`; };
   // em tela larga os volumes do cartão aberto aparecem num quadro de largura inteira, acima das colunas (dentro da coluna ficaria estreito);
   // em tela estreita (celular) aparecem dentro do próprio cartão
-  const det = m.cols.flatMap(c => c.cards).filter(c => abertos && abertos.has(c.tag)).map(c => `<section class="kb-det" data-kbdet="${kbEsc(c.tag)}"><h3><i style="background:${KB_COR[c.col]}"></i>${kbEsc(c.tag)} <span>${kbEsc(c.equip)} · lote ${kbEsc(c.lote)} · ${c.at.length} volume(s) · ${KB_COLS[c.col]}${c.saida && c.saida.parcial ? ' · ' + c.saida.txt + ' embarcados' : ''}</span><button type="button" data-kbx="${kbEsc(c.tag)}">fechar ✕</button></h3><div class="kb-vols">${c.vs.map(kbLinhaVol).join('')}</div></section>`).join('');
+  const det = m.cols.flatMap(c => [...c.cards, ...(c.cxs || [])]).filter(c => abertos && abertos.has(c.tag)).map(c => `<section class="kb-det" data-kbdet="${kbEsc(c.tag)}"><h3><i style="background:${KB_COR[c.col]}"></i>${kbEsc(c.tag)} <span>${kbEsc(c.equip)} · lote ${kbEsc(c.lote)} · ${c.at.length} volume(s) · ${KB_COLS[c.col]}${c.saida && c.saida.parcial ? ' · ' + c.saida.txt + ' embarcados' : ''}</span><button type="button" data-kbx="${kbEsc(c.tag)}">fechar ✕</button></h3><div class="kb-vols">${c.vs.map(kbLinhaVol).join('')}</div></section>`).join('');
   return `${det}<div class="kb" id="kb">${m.cols.map(col).join('')}</div>`
     + kbFaixa(m.div, 'kb-div', 'Divergências', 'não entram nos totais', abertos)
     + kbFaixa(m.fora, 'kb-fora', 'Fora do escopo', 'motivo documentado; não entram nos totais', abertos);
@@ -159,6 +188,8 @@ export const KB_CSS = `
 .kb-top{all:unset;box-sizing:border-box;display:flex;flex-wrap:wrap;gap:2px 6px;align-items:baseline;width:100%;padding:7px 8px 4px;cursor:pointer;min-height:40px}
 .kb-top b{font-size:13.5px}.kb-top .kb-nm{color:#52514e;flex:1 1 60px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.kb-top small{color:#52514e;font-size:11px;white-space:nowrap}
 .kb-bar{height:7px;background:#e3e6ec;border-radius:4px;margin:0 8px;overflow:hidden}.kb-bar i{display:block;height:100%;border-radius:4px}
+.kb-grupo{border-left-color:#1F3864}.kb-gl{padding:4px 6px 6px}.kb-gl .kb-card{margin-bottom:4px}
+.kb-um{padding:2px 8px;color:#5b2a7a;font-weight:600}
 .kb-l1,.kb-ok,.kb-falta,.kb-card>.kb-al,.kb-nota{padding:2px 8px}.kb-l1{padding-top:4px}.kb-ok{color:#0a6b0a}.kb-falta{color:#8a4b00}.kb-al{color:#b71c1c;font-weight:700}.kb-nota{color:#52514e;font-style:italic}
 .kb-card>div:last-child{padding-bottom:7px}
 .kb-vols{border-top:1px solid #e1e4ea;margin-top:5px;padding:0 !important}
